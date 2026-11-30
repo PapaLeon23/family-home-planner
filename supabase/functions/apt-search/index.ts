@@ -83,9 +83,10 @@ async function tradeIdentity(d:any){
 }
 
 async function tradeMonth(code:string,month:string,target:any){
- const key="v3:"+code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
+ const key="v4:"+code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
  const region=target.region;
  const candidates=new Map<string,any>();
+ const diagnostics:any[]=[];
  const rows:any[]=[];const errors:string[]=[];
  await Promise.all(["sale","rent"].map(async type=>{
  try{
@@ -93,6 +94,8 @@ async function tradeMonth(code:string,month:string,target:any){
  const op=type==="sale"?"getRTMSDataSvcAptTradeDev":"getRTMSDataSvcAptRent";
  for(let page=1;page<=10;page++){
  const result=await publicCall(service,op,{LAWD_CD:region,DEAL_YMD:month,pageNo:String(page),numOfRows:"1000"});
+ const near=result.records.filter((v:any)=>cleanDong(v.umdNm)===target.dong||cleanName(v.aptNm).includes(phase(target.name).base));
+ diagnostics.push({type,page,total:result.total,received:result.records.length,fields:Object.keys(result.records[0]||{}),near:[...new Map(near.map((v:any)=>[JSON.stringify([v.aptNm,v.umdNm,v.jibun,v.buildYear]),{name:v.aptNm,dong:v.umdNm,lot:v.jibun,year:v.buildYear,basis:matchIdentity(target,v)}])).values()].slice(0,35)});
  for(const v of result.records){
  const basis=matchIdentity(target,v);
  if(!basis)continue;
@@ -108,6 +111,7 @@ async function tradeMonth(code:string,month:string,target:any){
  }
  }catch(e){errors.push(type);console.warn("trade lookup",month,type,e instanceof Error?e.message:"unknown");}
  }));
+ console.log("TRADE_MATCH_DIAGNOSTIC "+JSON.stringify({month,target,matched:rows.length,review:candidates.size,diagnostics}));
  const data={month,rows,errors,candidates:[...candidates.values()],matchBasis:"identity_v3"};
  if(!errors.length){if(tradeCache.size>=300)tradeCache.delete(tradeCache.keys().next().value!);tradeCache.set(key,{expires:Date.now()+3600000,data});}
  return data;
