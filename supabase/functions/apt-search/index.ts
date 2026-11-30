@@ -133,6 +133,30 @@ Deno.serve(async req=>{
  const member=await fetch(base+"/rest/v1/family_access?select=family_id&limit=1",{headers,signal:AbortSignal.timeout(8000)});
  if(!member.ok||!(await member.json()).length)return reply({error:"access"},403);
  const input=await req.json();
+
+ if(input.action==="commute"){
+ const code=String(input.code??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
+ const memberships=await fetch(base+"/rest/v1/family_access?select=family_id",{headers,signal:AbortSignal.timeout(8000)});
+ const groups=await memberships.json();if(!memberships.ok||!Array.isArray(groups)||groups.length!==1)return reply({error:"access"},403);
+ const profileResponse=await fetch(base+"/rest/v1/family_profiles?select=profile&family_id=eq."+encodeURIComponent(groups[0].family_id),{headers,signal:AbortSignal.timeout(8000)});
+ const profiles=await profileResponse.json();if(!profileResponse.ok||!profiles[0]?.profile)return reply({error:"profile"},400);
+ const detail=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:code});
+ const apt=detail.records.find((v:any)=>String(v.kaptCode)===code);if(!apt)return reply({error:"not_found"},404);
+ async function geocode(address:string){if(!address)return null;try{const data=await kakao("search/address.json",{query:address});const p=data.documents?.[0];return p&&Number.isFinite(Number(p.x))&&Number.isFinite(Number(p.y))?{x:Number(p.x),y:Number(p.y)}:null;}catch{return null;}}
+ const home=await geocode(String(apt.doroJuso||apt.kaptAddr||""));if(!home)return reply({error:"home_address"},422);
+ async function carRoute(from:any,to:any){
+ try{const key=Deno.env.get("KAKAO_MOBILITY_REST_API_KEY")||Deno.env.get("KAKAO_REST_API_KEY");if(!key)return null;const u=new URL("https://apis-navi.kakaomobility.com/v1/directions");u.searchParams.set("origin",from.x+","+from.y);u.searchParams.set("destination",to.x+","+to.y);u.searchParams.set("priority","RECOMMEND");u.searchParams.set("summary","false");const data=await jsonFetch(u,{Authorization:"KakaoAK "+key});const route=data.routes?.[0];if(route?.result_code!==0||!route.summary)return null;
+ const points:any[]=[];for(const section of route.sections||[])for(const road of section.roads||[]){const v=road.vertexes||[];for(let i=0;i+1<v.length;i+=2)points.push([v[i],v[i+1]]);}
+ return {minutes:Math.ceil(route.summary.duration/60),km:route.summary.distance/1000,points:points.length>6000?[]:points};
+ }catch{return null;}}
+ const parents=await Promise.all((Array.isArray(profiles[0].profile.parents)?profiles[0].profile.parents.slice(0,2):[]).map(async(p:any)=>{
+ const work=await geocode(String(p.address||""));const mode=["car","both","transit"].includes(p.mode)?p.mode:"transit";
+ const car=work&&mode!=="transit"?await carRoute(home,work):null;
+ return {name:String(p.name||"보호자"),workName:String(p.work||"직장"),mode,work,car};
+ }));
+ // URI-restricted ODsay key is delivered only to an authenticated family member, for browser-side use.
+ return reply({home,parents,transitKey:parents.some((p:any)=>p.work&&p.mode!=="car")?(Deno.env.get("ODSAY_API_KEY")||""):""});
+ }
  if(input.action==="search"){
  const query=String(input.query??"").trim();if(query.length<2||query.length>100)return reply({error:"query"},400);
  const data=await kakao("search/keyword.json",{query,size:"15"});
