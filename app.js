@@ -92,7 +92,7 @@ function attachAnalysis(box,d,epoch){
  const tabs=document.createElement('div');tabs.className='analysis-tabs';
  const content=document.createElement('div');panel.append(tabs,content);box.append(panel);
  const labels=['실거래가','출퇴근','교육·돌봄','생활환경','자금 계획'];
- const buttons=labels.map((label,i)=>{const b=aptText('button',label,i===0?'active':'');b.type='button';if(i!==0){b.disabled=true;b.title='개발 예정';}tabs.append(b);return b;});
+ const buttons=labels.map((label,i)=>{const b=aptText('button',label,i===0?'active':'');b.type='button';if(i>1){b.disabled=true;b.title='개발 예정';}tabs.append(b);return b;});
  const controls=document.createElement('div');controls.className='trade-controls';
  function selectField(title,options){const label=aptText('label',title);const sel=document.createElement('select');for(const [v,t] of options){const o=aptText('option',t);o.value=v;sel.append(o);}label.append(sel);controls.append(label);return sel;}
  const area=selectField('전용면적',[['','조회 후 선택']]);
@@ -124,5 +124,41 @@ function attachAnalysis(box,d,epoch){
  }
  async function load(){const run=++running;selectedMonths=monthsFor(Number(period.value));reload.disabled=true;period.disabled=true;body.replaceChildren();try{for(let i=0;i<selectedMonths.length;i+=3){if(epoch!==aptEpoch||run!==running)return;const batch=selectedMonths.slice(i,i+3).filter(m=>!cache.has(m)||cache.get(m).errors?.length);if(batch.length){status.textContent='실거래가 조회 중 · '+Math.min(i+3,selectedMonths.length)+' / '+selectedMonths.length+'개월';try{const res=await aptCall({action:'trades',code:d.kaptCode,months:batch});if(epoch!==aptEpoch||run!==running)return;for(const m of res.months||[])cache.set(m.month,m);}catch{if(epoch!==aptEpoch||run!==running)return;for(const m of batch)cache.set(m,{month:m,rows:[],errors:['request']});if(i===0){status.textContent='현재 실거래가를 조회할 수 없습니다. 다시 시도해 주세요.';return;}}}renderReview();updateAreas();render();}
  const failed=selectedMonths.filter(m=>!cache.has(m)||cache.get(m).errors?.length).length;status.textContent=failed?'일부 월 조회 실패 ('+failed+'개월). 완료된 월만 표시합니다. 다시 시도할 수 있습니다.':'조회 완료 · '+selectedMonths.length+'개월 · 아래 분석은 확인된 단지 및 선택한 관련 단지 기준';}finally{if(run===running){reload.disabled=false;period.disabled=false;}}}
+ const commute=document.createElement('div');commute.hidden=true;panel.append(commute);let commuteStarted=false;
+ buttons[0].onclick=()=>{content.hidden=false;commute.hidden=true;buttons[0].classList.add('active');buttons[1].classList.remove('active');};
+ buttons[1].onclick=()=>{content.hidden=true;commute.hidden=false;buttons[0].classList.remove('active');buttons[1].classList.add('active');if(!commuteStarted){commuteStarted=true;renderCommute(commute,d,epoch);}};
  area.onchange=render;kind.onchange=render;period.onchange=load;reload.onclick=load;load();
+}
+
+async function transitRoutes(from,to,key){
+ if(!key)return [];
+ const u=new URL('https://api.odsay.com/v1/api/searchPubTransPathT');
+ for(const [k,v] of Object.entries({SX:from.x,SY:from.y,EX:to.x,EY:to.y,apiKey:key}))u.searchParams.set(k,String(v));
+ const res=await fetch(u,{signal:AbortSignal.timeout(18000)});if(!res.ok)throw Error('transit');
+ const data=await res.json();if(data.error)throw Error('transit');
+ return (data.result?.path||[]).filter(p=>Number.isFinite(p.info?.totalTime)).sort((a,b)=>a.info.totalTime-b.info.totalTime).slice(0,3);
+}
+async function renderCommute(panel,d,epoch){
+ panel.replaceChildren(aptText('h3','부부 출퇴근 분석'),aptText('p','등록된 직장 주소를 기준으로 편도 경로를 조회합니다.','muted'));
+ const status=aptText('p','직장 위치 및 이동 경로 확인 중…','muted');status.setAttribute('role','status');panel.append(status);
+ const retry=aptText('button','다시 조회','secondary');retry.type='button';retry.onclick=()=>renderCommute(panel,d,epoch);
+ try{
+ const data=await aptCall({action:'commute',code:d.kaptCode});if(epoch!==aptEpoch||!panel.isConnected)return;
+ const key=data.transitKey;delete data.transitKey;
+ const results=await Promise.all(data.parents.map(async p=>{let routes=[];let failed=false;if(p.work&&p.mode!=='car'){try{routes=await transitRoutes(data.home,p.work,key);if(!key)failed=true;}catch{failed=true;}}return {...p,routes,failed};}));
+ if(epoch!==aptEpoch||!panel.isConnected)return;
+ status.textContent='아파트 → 직장 편도 기준 · 대중교통은 검색 시 제공되는 예상 경로이며 실제 출퇴근 시간대와 다를 수 있습니다.';
+ const grid=document.createElement('div');grid.className='commute-grid';panel.append(grid);
+ for(const p of results){const card=document.createElement('div');card.className='tile commute-card';card.append(aptText('h3',p.name+' · '+p.workName));grid.append(card);
+ if(!p.work){card.append(aptText('p','직장 주소를 확인해 주세요.','muted'));continue;}
+ if(p.mode!=='car'){card.append(aptText('h3','대중교통'));if(!p.routes.length)card.append(aptText('p',p.failed?'현재 대중교통 경로를 조회할 수 없습니다.':'검색된 대중교통 경로가 없습니다.','muted'));
+ for(const [i,r] of p.routes.entries()){const box=document.createElement('div');box.className='commute-route';const info=r.info;box.append(aptText('strong',(i===0?'최단 시간 · ':'대안 '+i+' · ')+info.totalTime+'분'),aptText('p','환승 '+Math.max(0,Number(info.busTransitCount||0)+Number(info.subwayTransitCount||0)-1)+'회 · 도보 '+(Number.isFinite(info.totalWalk)?Math.round(info.totalWalk/80)+'분 내외 (거리 환산)':'정보 없음'),'muted'));
+ const legs=document.createElement('div');legs.className='commute-legs';for(const sub of r.subPath||[]){const name=sub.trafficType===3?'도보':sub.trafficType===2?(sub.lane||[]).map(v=>v.busNo).filter(Boolean).join(' / '): (sub.lane||[]).map(v=>v.name).filter(Boolean).join(' / ');legs.append(aptText('div',(name||'이동')+' · '+(sub.sectionTime??'?')+'분'+(sub.startName?' · '+sub.startName+' → '+(sub.endName||'') : '')));}box.append(legs);card.append(box);}
+ }
+ if(p.mode!=='transit'){card.append(aptText('h3','자가용'));card.append(aptText('p',p.car?p.car.minutes+'분 · '+p.car.km.toFixed(1)+'km':'현재 자동차 경로를 조회할 수 없습니다.','muted'));}
+ const link=aptText('a','카카오맵에서 길찾기 ↗');link.href='https://map.kakao.com/link/from/'+encodeURIComponent(d.kaptName)+','+data.home.y+','+data.home.x+'/to/'+encodeURIComponent(p.workName)+','+p.work.y+','+p.work.x;link.target='_blank';link.rel='noopener noreferrer';card.append(link);
+ }
+ const mapEl=document.createElement('div');mapEl.className='apt-map commute-map';panel.append(aptText('h3','자택 및 직장 위치'),mapEl,retry);
+ try{const maps=await loadKakaoSdk();if(epoch!==aptEpoch||!mapEl.isConnected)return;const center=new maps.LatLng(data.home.y,data.home.x);const map=new maps.Map(mapEl,{center,level:6});const bounds=new maps.LatLngBounds();function marker(point,title){const pos=new maps.LatLng(point.y,point.x);bounds.extend(pos);new maps.Marker({map,position:pos,title});const label=document.createElement('div');label.className='commute-map-label';label.textContent=title;new maps.CustomOverlay({map,position:pos,content:label,yAnchor:2.1});}marker(data.home,d.kaptName);for(const [i,p] of results.entries()){if(!p.work)continue;marker(p.work,p.name+' · '+p.workName);if(p.car?.points?.length>1)new maps.Polyline({map,path:p.car.points.map(v=>new maps.LatLng(v[1],v[0])),strokeWeight:5,strokeColor:i?'#b57948':'#286653',strokeOpacity:.8});}map.setBounds(bounds);map.addControl(new maps.ZoomControl(),maps.ControlPosition.RIGHT);panel.append(aptText('small','지도는 자택·직장 위치 및 조회된 자동차 경로를 표시합니다. 대중교통 선형 경로는 아직 제공하지 않습니다.','muted'));}catch{mapEl.replaceChildren(aptText('p','지도를 불러올 수 없습니다.','map-message'));}
+ }catch{if(epoch===aptEpoch&&panel.isConnected){status.textContent='출퇴근 정보를 조회할 수 없습니다. 가족 설정의 직장 주소를 확인해 주세요.';panel.append(retry);}}
 }
