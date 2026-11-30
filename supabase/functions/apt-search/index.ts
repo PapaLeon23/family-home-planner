@@ -14,11 +14,18 @@ async function publicCall(service:string,operation:string,params:Record<string,s
  const url=new URL("https://apis.data.go.kr/1613000/"+service+"/"+operation);
  for(const [k,v] of Object.entries({...params,serviceKey:key}))url.searchParams.set(k,v);
  const res=await fetch(url,{signal:AbortSignal.timeout(12000),redirect:"error"});
- if(!res.ok)throw Error("public_http");
+ if(!res.ok)throw Error("public_http_"+res.status);
  const raw=await res.text();let parsed:any;
- try{parsed=JSON.parse(raw)}catch{throw Error("public_format")}
+ try{parsed=JSON.parse(raw)}catch{
+ const decode=(v:string)=>v.trim().replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,"$1").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&amp;/g,"&");
+ const field=(tag:string)=>decode(raw.match(new RegExp("<"+tag+">([\\s\\S]*?)</"+tag+">","i"))?.[1]??"");
+ const resultCode=field("resultCode")||field("returnReasonCode");
+ if(!resultCode)throw Error("public_format");
+ const rows=Array.from(raw.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gi),m=>Object.fromEntries(Array.from(m[1].matchAll(/<([A-Za-z][A-Za-z0-9_]*)>([\s\S]*?)<\/\1>/g),v=>[v[1],decode(v[2])])));
+ parsed={response:{header:{resultCode},body:{items:{item:rows},totalCount:field("totalCount")||rows.length}}};
+ }
  const response=parsed?.response||parsed;
- if(!["0","00","000","NORMAL_SERVICE"].includes(String(response?.header?.resultCode)))throw Error("public_code");
+ if(!["0","00","000","NORMAL_SERVICE"].includes(String(response?.header?.resultCode)))throw Error("public_code_"+String(response?.header?.resultCode??"unknown").replace(/[^a-zA-Z0-9_-]/g,"").slice(0,30));
  const body=response?.body||{};const items=body.items?.item??body.item??body.items??(body.kaptCode?body:null);
  return {records:Array.isArray(items)?items:items&&typeof items==="object"?[items]:[],total:Number(body.totalCount??0)};
 }
@@ -28,7 +35,13 @@ const money=(v:unknown)=>{const n=Number(String(v??"").replace(/[,\s]/g,""));ret
 const lot=(v:unknown)=>String(v??"").trim().split("-").map(x=>String(Number(x))).join("-");
 async function tradeMonth(code:string,month:string,d:any){
  const key=code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
- const region=String(d.bjdCode??"").slice(0,5);if(!/^\d{5}$/.test(region))throw Error("missing_region");
+ let region=String(d.bjdCode??"").slice(0,5);
+ if(!/^\d{5}$/.test(region)){
+ const address=String(d.doroJuso||d.kaptAddr||"");
+ const geo=await kakao("search/address.json",{query:address});
+ region=String(geo.documents?.[0]?.address?.b_code??"").slice(0,5);
+ }
+ if(!/^\d{5}$/.test(region))throw Error("missing_region");
  const address=String(d.kaptAddr??"");
  const dong=address.match(/(?:^|\s)([가-힣0-9]+(?:동|리|가))(?=\s|$)/g)?.pop()?.trim()||"";
  const jibun=address.match(/(?:^|\s)(\d+(?:-\d+)?)(?=\s|$)/)?.[1]||"";
@@ -53,7 +66,7 @@ async function tradeMonth(code:string,month:string,d:any){
  if(result.total>0?page*1000>=result.total:result.records.length<1000)break;
  if(page===10)throw Error("truncated");
  }
- }catch{errors.push(type);}
+ }catch(e){errors.push(type);console.warn("trade lookup",month,type,e instanceof Error?e.message:"unknown");}
  }));
  const data={month,rows,errors,matchBasis:jibun?"name_dong_lot":dong?"name_dong":"name_region"};
  if(!errors.length){if(tradeCache.size>=300)tradeCache.delete(tradeCache.keys().next().value!);tradeCache.set(key,{expires:Date.now()+3600000,data});}
