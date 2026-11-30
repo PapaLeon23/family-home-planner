@@ -34,7 +34,7 @@ const tradeCache=new Map<string,{expires:number,data:any}>();
 const money=(v:unknown)=>{const n=Number(String(v??"").replace(/[,\s]/g,""));return Number.isFinite(n)&&n>=0?n:null;};
 const lot=(v:unknown)=>String(v??"").trim().split("-").map(x=>String(Number(x))).join("-");
 async function tradeMonth(code:string,month:string,d:any){
- const key=code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
+ const key="v2:"+code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
  let region=String(d.bjdCode??"").slice(0,5);
  if(!/^\d{5}$/.test(region)){
  const address=String(d.doroJuso||d.kaptAddr||"");
@@ -46,6 +46,7 @@ async function tradeMonth(code:string,month:string,d:any){
  const dong=address.match(/(?:^|\s)([가-힣0-9]+(?:동|리|가))(?=\s|$)/g)?.pop()?.trim()||"";
  const jibun=address.match(/(?:^|\s)(\d+(?:-\d+)?)(?=\s|$)/)?.[1]||"";
  const n=norm(d.kaptName);
+ const knownGroup=String(d.kaptCode)==="A10027817"&&n==="dmc파크뷰자이"&&region==="11410";
  const rows:any[]=[];const errors:string[]=[];
  await Promise.all(["sale","rent"].map(async type=>{
  try{
@@ -54,21 +55,24 @@ async function tradeMonth(code:string,month:string,d:any){
  for(let page=1;page<=10;page++){
  const result=await publicCall(service,op,{LAWD_CD:region,DEAL_YMD:month,pageNo:String(page),numOfRows:"1000"});
  for(const v of result.records){
- if(norm(v.aptNm)!==n)continue;
- if(dong&&String(v.umdNm??"").trim()!==dong)continue;
- if(jibun&&v.jibun&&lot(v.jibun)!==lot(jibun))continue;
+ const reported=norm(v.aptNm);
+ const grouped=knownGroup&&/^dmc파크뷰자이[1-5]단지$/.test(reported);
+ if(reported!==n&&!grouped)continue;
+ if(knownGroup){if(String(v.umdNm??"").trim()!=="남가좌동"||Number(v.buildYear)!==2015)continue;}
+ else {if(dong&&String(v.umdNm??"").trim()!==dong)continue;if(jibun&&v.jibun&&lot(v.jibun)!==lot(jibun))continue;}
+
  if(type==="sale"&&((String(v.cdealType??"").trim()&&!["0","N","-"].includes(String(v.cdealType).trim()))||String(v.cdealDay??"").trim().replace(/[-0]/g,"")))continue;
  const area=Number(v.excluUseAr),year=Number(v.dealYear),m=Number(v.dealMonth),day=Number(v.dealDay);
  const amount=money(type==="sale"?v.dealAmount:v.deposit),monthly=type==="rent"?money(v.monthlyRent):0;
  if(!Number.isFinite(area)||area<=0||!amount||monthly===null||year*100+m!==Number(month)||day<1||day>31)continue;
- rows.push({type:type==="sale"?"sale":monthly>0?"monthly":"rent",area,date:String(year)+"-"+String(m).padStart(2,"0")+"-"+String(day).padStart(2,"0"),floor:String(v.floor??""),amount,monthly,contractType:String(v.contractType??"")});
+ rows.push({reportedName:String(v.aptNm??""),type:type==="sale"?"sale":monthly>0?"monthly":"rent",area,date:String(year)+"-"+String(m).padStart(2,"0")+"-"+String(day).padStart(2,"0"),floor:String(v.floor??""),amount,monthly,contractType:String(v.contractType??"")});
  }
  if(result.total>0?page*1000>=result.total:result.records.length<1000)break;
  if(page===10)throw Error("truncated");
  }
  }catch(e){errors.push(type);console.warn("trade lookup",month,type,e instanceof Error?e.message:"unknown");}
  }));
- const data={month,rows,errors,matchBasis:jibun?"name_dong_lot":dong?"name_dong":"name_region"};
+ const data={month,rows,errors,matchBasis:knownGroup?"verified_group_names":jibun?"name_dong_lot":dong?"name_dong":"name_region"};
  if(!errors.length){if(tradeCache.size>=300)tradeCache.delete(tradeCache.keys().next().value!);tradeCache.set(key,{expires:Date.now()+3600000,data});}
  return data;
 }
