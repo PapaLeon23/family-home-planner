@@ -22,6 +22,43 @@ async function publicCall(service:string,operation:string,params:Record<string,s
  const body=response?.body||{};const items=body.items?.item??body.item??body.items??(body.kaptCode?body:null);
  return {records:Array.isArray(items)?items:items&&typeof items==="object"?[items]:[],total:Number(body.totalCount??0)};
 }
+// Short-lived per-instance cache: never cache failed or truncated queries.
+const tradeCache=new Map<string,{expires:number,data:any}>();
+const money=(v:unknown)=>{const n=Number(String(v??"").replace(/[,\s]/g,""));return Number.isFinite(n)&&n>=0?n:null;};
+const lot=(v:unknown)=>String(v??"").trim().split("-").map(x=>String(Number(x))).join("-");
+async function tradeMonth(code:string,month:string,d:any){
+ const key=code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
+ const region=String(d.bjdCode??"").slice(0,5);if(!/^\d{5}$/.test(region))throw Error("missing_region");
+ const address=String(d.kaptAddr??"");
+ const dong=address.match(/(?:^|\s)([가-힣0-9]+(?:동|리|가))(?=\s|$)/g)?.pop()?.trim()||"";
+ const jibun=address.match(/(?:^|\s)(\d+(?:-\d+)?)(?=\s|$)/)?.[1]||"";
+ const n=norm(d.kaptName);
+ const rows:any[]=[];const errors:string[]=[];
+ await Promise.all(["sale","rent"].map(async type=>{
+ try{
+ const service=type==="sale"?"RTMSDataSvcAptTradeDev":"RTMSDataSvcAptRent";
+ const op=type==="sale"?"getRTMSDataSvcAptTradeDev":"getRTMSDataSvcAptRent";
+ for(let page=1;page<=10;page++){
+ const result=await publicCall(service,op,{LAWD_CD:region,DEAL_YMD:month,pageNo:String(page),numOfRows:"1000"});
+ for(const v of result.records){
+ if(norm(v.aptNm)!==n)continue;
+ if(dong&&String(v.umdNm??"").trim()!==dong)continue;
+ if(jibun&&v.jibun&&lot(v.jibun)!==lot(jibun))continue;
+ if(type==="sale"&&((String(v.cdealType??"").trim()&&!["0","N","-"].includes(String(v.cdealType).trim()))||String(v.cdealDay??"").trim().replace(/[-0]/g,"")))continue;
+ const area=Number(v.excluUseAr),year=Number(v.dealYear),m=Number(v.dealMonth),day=Number(v.dealDay);
+ const amount=money(type==="sale"?v.dealAmount:v.deposit),monthly=type==="rent"?money(v.monthlyRent):0;
+ if(!Number.isFinite(area)||area<=0||!amount||monthly===null||year*100+m!==Number(month)||day<1||day>31)continue;
+ rows.push({type:type==="sale"?"sale":monthly>0?"monthly":"rent",area,date:String(year)+"-"+String(m).padStart(2,"0")+"-"+String(day).padStart(2,"0"),floor:String(v.floor??""),amount,monthly,contractType:String(v.contractType??"")});
+ }
+ if(result.total>0?page*1000>=result.total:result.records.length<1000)break;
+ if(page===10)throw Error("truncated");
+ }
+ }catch{errors.push(type);}
+ }));
+ const data={month,rows,errors,matchBasis:jibun?"name_dong_lot":dong?"name_dong":"name_region"};
+ if(!errors.length){if(tradeCache.size>=300)tradeCache.delete(tradeCache.keys().next().value!);tradeCache.set(key,{expires:Date.now()+3600000,data});}
+ return data;
+}
 async function kakao(path:string,params:Record<string,string>){
  const key=Deno.env.get("KAKAO_REST_API_KEY")?.trim();if(!key)throw Error("missing_key");
  const u=new URL("https://dapi.kakao.com/v2/local/"+path);for(const [k,v] of Object.entries(params))u.searchParams.set(k,v);
@@ -58,6 +95,15 @@ Deno.serve(async req=>{
  if((result.total>0&&page*100>=result.total)||result.records.length<100){complete=true;break;}
  }
  return reply({candidates:[...new Map(candidates.map(d=>[d.code,d])).values()].sort((a,b)=>Number(b.exact)-Number(a.exact)).slice(0,30),complete});
+ }
+ if(input.action==="trades"){
+ const code=String(input.code??"");const months=Array.isArray(input.months)?[...new Set(input.months.map(String))]:[];
+ const now=new Date(Date.now()+9*3600000);const current=now.getUTCFullYear()*12+now.getUTCMonth();
+ if(!/^[A-Za-z0-9]{3,30}$/.test(code)||!months.length||months.length>3||months.some(m=>!/^\d{6}$/.test(m)||Number(m.slice(4))<1||Number(m.slice(4))>12||current-(Number(m.slice(0,4))*12+Number(m.slice(4))-1)<0||current-(Number(m.slice(0,4))*12+Number(m.slice(4))-1)>36))return reply({error:"query"},400);
+ const result=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:code});
+ const d=result.records.find((r:any)=>String(r.kaptCode)===code);
+ if(!d)return reply({error:"not_found"},404);
+ return reply({months:await Promise.all(months.map(m=>tradeMonth(code,m,d)))});
  }
  if(input.action==="detail"){
  const code=String(input.code??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
