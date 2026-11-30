@@ -60,6 +60,25 @@ Deno.serve(async req=>{
  const aptCode=String(list?.records?.[0]?.kaptCode??list?.raw.match(/<kaptCode>\s*([^<]+)\s*<\/kaptCode>/)?.[1]??"").trim();
  if(/^[A-Za-z0-9]+$/.test(aptCode))await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:aptCode},"공동주택 기본정보");
  else publicTests["공동주택 기본정보"]={status:"SKIPPED_NO_APT_CODE"};
-return respond({version:"diagnostic-v3",configured,kakao:test,publicTests,note:"ODsay and childcare endpoints are not yet verified."});
+const childcareTests:Record<string,unknown>={};
+ async function childcareCall(id:string,secret:string,label:string){
+ const key=Deno.env.get(secret)?.trim();
+ if(!key){childcareTests[label]={status:"NOT_CONFIGURED"};return;}
+ try{
+ const url=new URL("https://api.childcare.go.kr/mediate/rest/"+id+"/"+id+"/request");
+ url.searchParams.set("key",key);url.searchParams.set("arcode","11710");
+ if(id==="cpmsapi030")url.searchParams.set("stcode","");
+ const res=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(12000)});
+ if(!res.ok){childcareTests[label]={status:"HTTP_"+res.status};return;}
+ const raw=await res.text();
+ const code=raw.match(/\b(?:ERROR|INFO)-\d{3}\b/)?.[0];
+ const items=[...raw.matchAll(/<item(?:\s[^>]*)?>[\s\S]*?<\/item>/gi)];
+ const fields=items[0]?[...new Set(Array.from(items[0][0].matchAll(/<([a-zA-Z_][a-zA-Z0-9_]{0,50})(?:\s[^<>]*)?\s*\/?>/g),m=>m[1]))].filter(k=>k!=="item"):[];
+ const count=items.length;
+ childcareTests[label]={status:code==="INFO-200"?"EMPTY_RESULT":code?"API_ERROR":count&&fields.includes("stcode")&&fields.includes("crname")?"TEST_DATA_OK":"CHECK_RESPONSE",count,code:code||"",fields,note:"Development key: sample values only; production data not verified."};
+ }catch{childcareTests[label]={status:"HTTPS_CONNECTION_ERROR",note:"Specification lists HTTP; credentials are never sent over unencrypted HTTP."};}
+ }
+ await Promise.all([childcareCall("cpmsapi021","CHILDCARE_LIST_API_KEY","전국 어린이집 정보"),childcareCall("cpmsapi030","CHILDCARE_BASIC_API_KEY","어린이집별 기본정보")]);
+ return respond({version:"diagnostic-v4",configured,kakao:test,publicTests,childcareTests,note:"ODsay not yet verified."});
  }catch{return respond({error:"Backend request failed"},502)}
 });
