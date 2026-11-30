@@ -24,13 +24,13 @@ Deno.serve(async req=>{
  else test={status:"HTTP_"+res.status,count:0};
  }catch{test={status:"NETWORK_ERROR",count:0}}}
  const publicKey=Deno.env.get("PUBLIC_DATA_API_KEY")?.trim();
- const publicTests:Record<string,{status:string,count?:number,code?:string}>={};
+ const publicTests:Record<string,{status:string,count?:number,code?:string,diagnostic?:Record<string,unknown>}>={};
  async function publicCall(service:string,operation:string,params:Record<string,string>,tag:string){
  if(!publicKey){publicTests[tag]={status:"NOT_CONFIGURED"};return null;}
  try{
  const url=new URL("https://apis.data.go.kr/1613000/"+service+"/"+operation);
  let key=publicKey;try{if(/%[0-9a-f]{2}/i.test(key))key=decodeURIComponent(key)}catch{/* retain original */}
- for(const [k,v] of Object.entries({...params,serviceKey:key,pageNo:"1",numOfRows:"5"}))url.searchParams.set(k,v);
+ for(const [k,v] of Object.entries({...params,serviceKey:key,...(tag==="공동주택 기본정보"?{}:{pageNo:"1",numOfRows:"5"})}))url.searchParams.set(k,v);
  const res=await fetch(url,{signal:AbortSignal.timeout(12000)});
  if(!res.ok){publicTests[tag]={status:"HTTP_"+res.status};return null}
  const raw=await res.text();
@@ -44,6 +44,10 @@ Deno.serve(async req=>{
  const validRecords=detail?records.filter((v:any)=>v?.kaptCode&&v?.kaptName):records;
  const count=parsed?validRecords.length:detail?(/<kaptName>\s*[^<]+<\/kaptName>/.test(raw)&&/<kaptCode>\s*[^<]+<\/kaptCode>/.test(raw)?1:0):xmlCount;
  publicTests[tag]={status:code&&!["0","00","000","NORMAL_SERVICE"].includes(code)?"API_ERROR":code?(count?"DATA_OK":"EMPTY_OR_CHECK"):"CHECK_RESPONSE",count,code};
+ if(detail){
+ const safeKeys=(v:any)=>v&&typeof v==="object"?Object.keys(v).filter(k=>/^[a-zA-Z_][a-zA-Z0-9_]{0,50}$/.test(k)).slice(0,40):[];
+ publicTests[tag].diagnostic={requestedAptCode:params.kaptCode,format:parsed?"JSON":"XML",bodyKeys:safeKeys(response?.body),recordKeys:safeKeys(records[0]),xmlTags:parsed?[]:[...new Set(Array.from(raw.matchAll(/<([a-zA-Z_][a-zA-Z0-9_]{0,50})(?:\s[^<>]*)?>/g),m=>m[1]))].slice(0,50),hasName:!!(records[0]?.kaptName||/<kaptName>\s*[^<]+/.test(raw)),hasCode:!!(records[0]?.kaptCode||/<kaptCode>\s*[^<]+/.test(raw))};
+ }
  if(publicTests[tag].status!=="DATA_OK")return null;
  return {records:validRecords,raw};
  }catch{publicTests[tag]={status:"NETWORK_ERROR"};return null}
@@ -56,6 +60,6 @@ Deno.serve(async req=>{
  const aptCode=String(list?.records?.[0]?.kaptCode??list?.raw.match(/<kaptCode>\s*([^<]+)\s*<\/kaptCode>/)?.[1]??"").trim();
  if(/^[A-Za-z0-9]+$/.test(aptCode))await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:aptCode},"공동주택 기본정보");
  else publicTests["공동주택 기본정보"]={status:"SKIPPED_NO_APT_CODE"};
-return respond({configured,kakao:test,publicTests,note:"ODsay and childcare endpoints are not yet verified."});
+return respond({version:"diagnostic-v3",configured,kakao:test,publicTests,note:"ODsay and childcare endpoints are not yet verified."});
  }catch{return respond({error:"Backend request failed"},502)}
 });
