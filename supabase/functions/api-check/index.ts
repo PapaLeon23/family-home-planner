@@ -37,13 +37,15 @@ Deno.serve(async req=>{
  let parsed:any=null;try{parsed=JSON.parse(raw)}catch{/* XML */}
  const response=parsed?.response||parsed;
  const code=String(response?.header?.resultCode??raw.match(/<resultCode>\s*([^<]+)\s*<\/resultCode>/)?.[1]??raw.match(/<returnReasonCode>\s*([^<]+)\s*<\/returnReasonCode>/)?.[1]??"").trim();
- const items=response?.body?.items?.item??response?.body?.items;
+ const items=response?.body?.items?.item??response?.body?.item??response?.body?.items??(response?.body?.kaptCode?response.body:null);
  const records=Array.isArray(items)?items:items&&typeof items==="object"?[items]:[];
  const xmlCount=(raw.match(/<item(?:\s[^>]*)?>/g)||[]).length;
- const count=parsed?records.length:xmlCount;
+ const detail=tag==="공동주택 기본정보";
+ const validRecords=detail?records.filter((v:any)=>v?.kaptCode&&v?.kaptName):records;
+ const count=parsed?validRecords.length:detail?(/<kaptName>\s*[^<]+<\/kaptName>/.test(raw)&&/<kaptCode>\s*[^<]+<\/kaptCode>/.test(raw)?1:0):xmlCount;
  publicTests[tag]={status:code&&!["0","00","000","NORMAL_SERVICE"].includes(code)?"API_ERROR":code?(count?"DATA_OK":"EMPTY_OR_CHECK"):"CHECK_RESPONSE",count,code};
  if(publicTests[tag].status!=="DATA_OK")return null;
- return {records,raw};
+ return {records:validRecords,raw};
  }catch{publicTests[tag]={status:"NETWORK_ERROR"};return null}
  }
  const [list]=await Promise.all([
