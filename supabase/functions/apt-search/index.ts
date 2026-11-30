@@ -33,20 +33,59 @@ async function publicCall(service:string,operation:string,params:Record<string,s
 const tradeCache=new Map<string,{expires:number,data:any}>();
 const money=(v:unknown)=>{const n=Number(String(v??"").replace(/[,\s]/g,""));return Number.isFinite(n)&&n>=0?n:null;};
 const lot=(v:unknown)=>String(v??"").trim().split("-").map(x=>String(Number(x))).join("-");
-async function tradeMonth(code:string,month:string,d:any){
- const key="v2:"+code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
- let region=String(d.bjdCode??"").slice(0,5);
- if(!/^\d{5}$/.test(region)){
- const address=String(d.doroJuso||d.kaptAddr||"");
- const geo=await kakao("search/address.json",{query:address});
- region=String(geo.documents?.[0]?.address?.b_code??"").slice(0,5);
+
+// Match identities, not merely substrings. A numbered phase is never silently merged.
+const cleanName=(v:unknown)=>String(v??"").normalize("NFKC").toLowerCase().replace(/[\s·ㆍ._\-()]/g,"").replace(/아파트$/,"");
+const phase=(v:unknown)=>{const n=cleanName(v);const m=n.match(/^(.+?)(?:제)?(\d+)(단지|차)$/);return m?{base:m[1],number:Number(m[2]),kind:m[3]}:{base:n,number:null,kind:""};};
+const cleanLot=(v:unknown)=>{const m=String(v??"").trim().match(/^(산\s*)?0*(\d+)(?:-0*(\d+))?$/);return m?(m[1]?"산":"")+Number(m[2])+(Number(m[3])?"-"+Number(m[3]):""):"";};
+const cleanDong=(v:unknown)=>String(v??"").normalize("NFKC").replace(/\s/g,"");
+function matchIdentity(target:any,row:any){
+ const name=cleanName(row.aptNm),t=phase(target.name),p=phase(name);
+ if(!name||!t.base||!target.dong||cleanDong(row.umdNm)!==target.dong)return null;
+ const year=Number(row.buildYear),yearKnown=Number.isInteger(year)&&year>=1900;
+ const lot=cleanLot(row.jibun),sameLot=!!lot&&target.lots.includes(lot);
+ const sameYear=yearKnown&&target.year===year;
+ const yearConflict=yearKnown&&target.year>0&&Math.abs(target.year-year)>1;
+ if(yearConflict)return null;
+ if(name===cleanName(target.name)){
+ if(sameLot)return "exact_address";
+ if(!lot||!target.lots.length)return sameYear?"exact_name_year":null;
+ return null;
  }
- if(!/^\d{5}$/.test(region))throw Error("missing_region");
- const address=String(d.kaptAddr??"");
- const dong=address.match(/(?:^|\s)([가-힣0-9]+(?:동|리|가))(?=\s|$)/g)?.pop()?.trim()||"";
- const jibun=address.match(/(?:^|\s)(\d+(?:-\d+)?)(?=\s|$)/)?.[1]||"";
- const n=norm(d.kaptName);
- const knownGroup=String(d.kaptCode)==="A10027817"&&n==="dmc파크뷰자이"&&region==="11410";
+ if(p.base!==t.base||t.base.length<3)return null;
+ if(t.number!==null&&p.number!==t.number)return null;
+ if(t.number!==null&&p.kind!==t.kind)return null;
+ if(sameLot&&sameYear)return "phase_address";
+ // Parent name + numbered child, same legal dong and construction year:
+ // candidate only; ownership/management scope cannot be established from these fields.
+ if(t.number===null&&p.number!==null&&sameYear)return "review_phase";
+ return null;
+}
+async function tradeIdentity(d:any){
+ const raw=String(d.kaptAddr??"");
+ const rawDong=raw.match(/(?:^|\s)([가-힣0-9]+(?:동|리|가))(?=\s|$)/g)?.pop()?.trim()||"";
+ const rawLot=raw.match(/(?:^|\s)((?:산\s*)?\d+(?:-\d+)?)(?=\s|$)/)?.[1]||"";
+ let region=String(d.bjdCode??"").slice(0,5),dong=cleanDong(rawDong),lots=[cleanLot(rawLot)].filter(Boolean);
+ const year=Number(String(d.kaptUsedate??"").slice(0,4))||0;
+ // Geocode the official street address, not a user-provided place name.
+ const address=String(d.doroJuso||d.kaptAddr||"").trim();
+ if(address){try{
+ const geo=await kakao("search/address.json",{query:address});
+ const a=geo.documents?.[0]?.address;
+ if(a){const b=String(a.b_code??"");if(/^\d{10}$/.test(b)&&(!/^\d{5}$/.test(region)||region===b.slice(0,5))){
+ region=b.slice(0,5);dong=cleanDong(a.region_3depth_name||dong);
+ const gl=cleanLot((a.mountain_yn==="Y"?"산":"")+String(a.main_address_no??"")+(Number(a.sub_address_no)?"-"+a.sub_address_no:""));
+ if(gl&&!lots.includes(gl))lots.push(gl);
+ }}
+ }catch{console.warn("trade identity geocode unavailable");}}
+ if(!/^\d{5}$/.test(region)||!dong)throw Error("missing_identity");
+ return {name:String(d.kaptName??""),region,dong,lots,year};
+}
+
+async function tradeMonth(code:string,month:string,target:any){
+ const key="v3:"+code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
+ const region=target.region;
+ const candidates=new Map<string,any>();
  const rows:any[]=[];const errors:string[]=[];
  await Promise.all(["sale","rent"].map(async type=>{
  try{
@@ -55,24 +94,21 @@ async function tradeMonth(code:string,month:string,d:any){
  for(let page=1;page<=10;page++){
  const result=await publicCall(service,op,{LAWD_CD:region,DEAL_YMD:month,pageNo:String(page),numOfRows:"1000"});
  for(const v of result.records){
- const reported=norm(v.aptNm);
- const grouped=knownGroup&&/^dmc파크뷰자이[1-5]단지$/.test(reported);
- if(reported!==n&&!grouped)continue;
- if(knownGroup){if(String(v.umdNm??"").trim()!=="남가좌동"||Number(v.buildYear)!==2015)continue;}
- else {if(dong&&String(v.umdNm??"").trim()!==dong)continue;if(jibun&&v.jibun&&lot(v.jibun)!==lot(jibun))continue;}
-
+ const basis=matchIdentity(target,v);
+ if(!basis)continue;
  if(type==="sale"&&((String(v.cdealType??"").trim()&&!["0","N","-"].includes(String(v.cdealType).trim()))||String(v.cdealDay??"").trim().replace(/[-0]/g,"")))continue;
  const area=Number(v.excluUseAr),year=Number(v.dealYear),m=Number(v.dealMonth),day=Number(v.dealDay);
  const amount=money(type==="sale"?v.dealAmount:v.deposit),monthly=type==="rent"?money(v.monthlyRent):0;
  if(!Number.isFinite(area)||area<=0||!amount||monthly===null||year*100+m!==Number(month)||day<1||day>31)continue;
- rows.push({reportedName:String(v.aptNm??""),type:type==="sale"?"sale":monthly>0?"monthly":"rent",area,date:String(year)+"-"+String(m).padStart(2,"0")+"-"+String(day).padStart(2,"0"),floor:String(v.floor??""),amount,monthly,contractType:String(v.contractType??"")});
+ const record={matchBasis:basis,reportedName:String(v.aptNm??""),type:type==="sale"?"sale":monthly>0?"monthly":"rent",area,date:String(year)+"-"+String(m).padStart(2,"0")+"-"+String(day).padStart(2,"0"),floor:String(v.floor??""),amount,monthly,contractType:String(v.contractType??"")};
+ if(basis==="review_phase"){const id=JSON.stringify([record.reportedName,cleanLot(v.jibun),Number(v.buildYear)]);const c=candidates.get(id)||{id,name:record.reportedName,lot:cleanLot(v.jibun),year:Number(v.buildYear),rows:[]};c.rows.push(record);candidates.set(id,c);}else rows.push(record);
  }
  if(result.total>0?page*1000>=result.total:result.records.length<1000)break;
  if(page===10)throw Error("truncated");
  }
  }catch(e){errors.push(type);console.warn("trade lookup",month,type,e instanceof Error?e.message:"unknown");}
  }));
- const data={month,rows,errors,matchBasis:knownGroup?"verified_group_names":jibun?"name_dong_lot":dong?"name_dong":"name_region"};
+ const data={month,rows,errors,candidates:[...candidates.values()],matchBasis:"identity_v3"};
  if(!errors.length){if(tradeCache.size>=300)tradeCache.delete(tradeCache.keys().next().value!);tradeCache.set(key,{expires:Date.now()+3600000,data});}
  return data;
 }
@@ -120,7 +156,8 @@ Deno.serve(async req=>{
  const result=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:code});
  const d=result.records.find((r:any)=>String(r.kaptCode)===code);
  if(!d)return reply({error:"not_found"},404);
- return reply({months:await Promise.all(months.map(m=>tradeMonth(code,m,d)))});
+ const identity=await tradeIdentity(d);
+ return reply({months:await Promise.all(months.map(m=>tradeMonth(code,m,identity)))});
  }
  if(input.action==="detail"){
  const code=String(input.code??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
