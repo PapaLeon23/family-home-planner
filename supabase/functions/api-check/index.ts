@@ -23,6 +23,37 @@ Deno.serve(async req=>{
  if(res.ok){const data=await res.json();const count=Array.isArray(data.documents)?data.documents.length:0;test={status:count?"DATA_OK":"EMPTY_RESULT",count};}
  else test={status:"HTTP_"+res.status,count:0};
  }catch{test={status:"NETWORK_ERROR",count:0}}}
- return respond({configured,kakao:test,note:"Other API endpoints are not yet verified."});
+ const publicKey=Deno.env.get("PUBLIC_DATA_API_KEY")?.trim();
+ const publicTests:Record<string,{status:string,count?:number,code?:string}>={};
+ async function publicCall(service:string,operation:string,params:Record<string,string>,tag:string){
+ if(!publicKey){publicTests[tag]={status:"NOT_CONFIGURED"};return null;}
+ try{
+ const url=new URL("https://apis.data.go.kr/1613000/"+service+"/"+operation);
+ let key=publicKey;try{if(/%[0-9a-f]{2}/i.test(key))key=decodeURIComponent(key)}catch{/* retain original */}
+ for(const [k,v] of Object.entries({...params,serviceKey:key,pageNo:"1",numOfRows:"5"}))url.searchParams.set(k,v);
+ const res=await fetch(url,{signal:AbortSignal.timeout(12000)});
+ if(!res.ok){publicTests[tag]={status:"HTTP_"+res.status};return null}
+ const raw=await res.text();
+ let parsed:any=null;try{parsed=JSON.parse(raw)}catch{/* XML */}
+ const response=parsed?.response||parsed;
+ const code=String(response?.header?.resultCode??raw.match(/<resultCode>\s*([^<]+)\s*<\/resultCode>/)?.[1]??raw.match(/<returnReasonCode>\s*([^<]+)\s*<\/returnReasonCode>/)?.[1]??"").trim();
+ const items=response?.body?.items?.item??response?.body?.items;
+ const records=Array.isArray(items)?items:items&&typeof items==="object"?[items]:[];
+ const xmlCount=(raw.match(/<item(?:\s[^>]*)?>/g)||[]).length;
+ const count=parsed?records.length:xmlCount;
+ publicTests[tag]={status:code&&!["0","00","000","NORMAL_SERVICE"].includes(code)?"API_ERROR":code?(count?"DATA_OK":"EMPTY_OR_CHECK"):"CHECK_RESPONSE",count,code};
+ if(publicTests[tag].status!=="DATA_OK")return null;
+ return {records,raw};
+ }catch{publicTests[tag]={status:"NETWORK_ERROR"};return null}
+ }
+ const [list]=await Promise.all([
+ publicCall("AptListService4","getSigunguAptList4",{sigunguCode:"11710"},"공동주택 목록"),
+ publicCall("RTMSDataSvcAptTradeDev","getRTMSDataSvcAptTradeDev",{LAWD_CD:"11710",DEAL_YMD:"202610"},"매매 실거래가"),
+ publicCall("RTMSDataSvcAptRent","getRTMSDataSvcAptRent",{LAWD_CD:"11710",DEAL_YMD:"202610"},"전월세 실거래가")
+ ]);
+ const aptCode=String(list?.records?.[0]?.kaptCode??list?.raw.match(/<kaptCode>\s*([^<]+)\s*<\/kaptCode>/)?.[1]??"").trim();
+ if(/^[A-Za-z0-9]+$/.test(aptCode))await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:aptCode},"공동주택 기본정보");
+ else publicTests["공동주택 기본정보"]={status:"SKIPPED_NO_APT_CODE"};
+return respond({configured,kakao:test,publicTests,note:"ODsay and childcare endpoints are not yet verified."});
  }catch{return respond({error:"Backend request failed"},502)}
 });
