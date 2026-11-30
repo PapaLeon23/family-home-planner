@@ -137,13 +137,15 @@ Deno.serve(async req=>{
  if(input.action==="commute"){
  const code=String(input.code??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
  const memberships=await fetch(base+"/rest/v1/family_access?select=family_id",{headers,signal:AbortSignal.timeout(8000)});
- const groups=await memberships.json();if(!memberships.ok||!Array.isArray(groups)||groups.length!==1)return reply({error:"access"},403);
+ const groups=await memberships.json();if(!memberships.ok||!Array.isArray(groups)||groups.length!==1){console.warn("COMMUTE_DIAGNOSTIC membership_failed",memberships.status);return reply({error:"access"},403);}
  const profileResponse=await fetch(base+"/rest/v1/family_profiles?select=profile&family_id=eq."+encodeURIComponent(groups[0].family_id),{headers,signal:AbortSignal.timeout(8000)});
- const profiles=await profileResponse.json();if(!profileResponse.ok||!profiles[0]?.profile)return reply({error:"profile"},400);
+ const profiles=await profileResponse.json();if(!profileResponse.ok||!profiles[0]?.profile){console.warn("COMMUTE_DIAGNOSTIC profile_failed",profileResponse.status);return reply({error:"profile"},400);}
  const detail=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:code});
  const apt=detail.records.find((v:any)=>String(v.kaptCode)===code);if(!apt)return reply({error:"not_found"},404);
- async function geocode(address:string){if(!address)return null;try{const data=await kakao("search/address.json",{query:address});const p=data.documents?.[0];return p&&Number.isFinite(Number(p.x))&&Number.isFinite(Number(p.y))?{x:Number(p.x),y:Number(p.y)}:null;}catch{return null;}}
- const home=await geocode(String(apt.doroJuso||apt.kaptAddr||""));if(!home)return reply({error:"home_address"},422);
+ async function geocode(address:string){if(!address.trim())return null;for(const query of [...new Set([address.trim(),address.trim().replace(/\s*\([^)]*\)\s*/g," ").trim()])]){try{const data=await kakao("search/address.json",{query});const p=data.documents?.[0];if(p&&Number(p.x)>=124&&Number(p.x)<=132&&Number(p.y)>=33&&Number(p.y)<=39)return {x:Number(p.x),y:Number(p.y)};}catch(e){console.warn("commute geocode unavailable",e instanceof Error?e.message:"unknown");}}return null;}
+ let home=await geocode(String(apt.doroJuso||""))||await geocode(String(apt.kaptAddr||""));
+ if(!home){try{const found=await kakao("search/keyword.json",{query:String(apt.kaptName||"")+" "+String(apt.kaptAddr||"").split(" ").slice(0,3).join(" "),size:"10"});const hit=(found.documents||[]).find((v:any)=>norm(v.place_name)===norm(apt.kaptName)&&String(v.address_name||"").includes(String(apt.kaptAddr||"").split(" ").filter(Boolean)[1]||"___"));if(hit&&Number(hit.x)>=124&&Number(hit.x)<=132&&Number(hit.y)>=33&&Number(hit.y)<=39)home={x:Number(hit.x),y:Number(hit.y)};}catch{console.warn("commute home keyword lookup failed");}}
+ if(!home){console.warn("COMMUTE_DIAGNOSTIC home_geocode_failed");return reply({error:"home_address"},422);}
  async function carRoute(from:any,to:any){
  try{const key=Deno.env.get("KAKAO_MOBILITY_REST_API_KEY")||Deno.env.get("KAKAO_REST_API_KEY");if(!key)return null;const u=new URL("https://apis-navi.kakaomobility.com/v1/directions");u.searchParams.set("origin",from.x+","+from.y);u.searchParams.set("destination",to.x+","+to.y);u.searchParams.set("priority","RECOMMEND");u.searchParams.set("summary","false");const data=await jsonFetch(u,{Authorization:"KakaoAK "+key});const route=data.routes?.[0];if(route?.result_code!==0||!route.summary)return null;
  const points:any[]=[];for(const section of route.sections||[])for(const road of section.roads||[]){const v=road.vertexes||[];for(let i=0;i+1<v.length;i+=2)points.push([v[i],v[i+1]]);}
@@ -154,6 +156,7 @@ Deno.serve(async req=>{
  const car=work&&mode!=="transit"?await carRoute(home,work):null;
  return {name:String(p.name||"보호자"),workName:String(p.work||"직장"),mode,work,car};
  }));
+ console.log("COMMUTE_DIAGNOSTIC "+JSON.stringify({parentCount:parents.length,workGeocoded:parents.map((p:any)=>!!p.work),carAvailable:parents.map((p:any)=>!!p.car),transitConfigured:!!Deno.env.get("ODSAY_API_KEY")}));
  // URI-restricted ODsay key is delivered only to an authenticated family member, for browser-side use.
  return reply({home,parents,transitKey:parents.some((p:any)=>p.work&&p.mode!=="car")?(Deno.env.get("ODSAY_API_KEY")||""):""});
  }
