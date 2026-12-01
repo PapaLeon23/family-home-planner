@@ -183,8 +183,8 @@ Deno.serve(async req=>{
  const x=Number(point.x),y=Number(point.y);
  const dist=(a:number,b:number)=>{const r=Math.PI/180,h=Math.sin((b-y)*r/2)**2+Math.cos(y*r)*Math.cos(b*r)*Math.sin((a-x)*r/2)**2;return Math.round(6371000*2*Math.asin(Math.sqrt(Math.min(1,h))));};
  const number=(v:unknown)=>String(v??"").trim()!==""&&Number.isFinite(Number(v))?Number(v):null;
- const facilities=records.filter(v=>v.crname&&v.crstatusname==="정상"&&Number(v.lo)>=124&&Number(v.lo)<=132&&Number(v.la)>=33&&Number(v.la)<=39).map(v=>({id:v.stcode,name:v.crname,type:v.crtypename,address:v.craddr,phone:v.crtelno,capacity:number(v.crcapat),enrolled:number(v.crchcnt),special:v.crspec,x:Number(v.lo),y:Number(v.la),distance:dist(Number(v.lo),Number(v.la)),ages:Array.from({length:6},(_,i)=>({age:i,classes:number(v["class_cnt_0"+i]),children:number(v["child_cnt_0"+i])}))})).filter(v=>v.distance<=1500).sort((a,b)=>a.distance-b.distance);
- return reply({home:{x,y},facilities:facilities.slice(0,40),total:facilities.length,scope:"same_district",radius:1500});
+ const facilities=records.filter(v=>v.crname&&v.crstatusname==="정상"&&Number(v.lo)>=124&&Number(v.lo)<=132&&Number(v.la)>=33&&Number(v.la)<=39).map(v=>({id:v.stcode,name:v.crname,type:v.crtypename,address:v.craddr,phone:v.crtelno,capacity:number(v.crcapat),enrolled:number(v.crchcnt),special:String(v.crspec||""),mixed:["m2","m3","m5"].map(c=>({code:c,classes:number(v["class_cnt_"+c])})),x:Number(v.lo),y:Number(v.la),distance:dist(Number(v.lo),Number(v.la)),ages:Array.from({length:6},(_,i)=>({age:i,classes:number(v["class_cnt_0"+i]),children:number(v["child_cnt_0"+i])}))})).filter(v=>v.distance<=1500).sort((a,b)=>a.distance-b.distance);
+ return reply({home:{x,y},facilities,total:facilities.length,scope:"same_district",radius:1500});
  }
  if(input.action==="commute"){
  const code=String(input.code??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
