@@ -136,6 +136,17 @@ Deno.serve(async req=>{
 
 
 
+ if(input.action==="school_walk"){
+ const coords=[input.from?.x,input.from?.y,input.to?.x,input.to?.y].map(Number);
+ const [x,y,ex,ey]=coords;if(!coords.every(Number.isFinite)||x<124||x>132||ex<124||ex>132||y<33||y>39||ey<33||ey>39)return reply({error:"coordinates"},400);
+ const key=Deno.env.get("KAKAO_REST_API_KEY")?.trim();if(!key)return reply({error:"walk_config"},503);
+ const u=new URL("https://dapi.kakao.com/v2/routing/walk");for(const [k,v] of Object.entries({start_x:x,start_y:y,end_x:ex,end_y:ey}))u.searchParams.set(k,String(v));
+ const response=await fetch(u,{headers:{Authorization:"KakaoAK "+key},signal:AbortSignal.timeout(15000),redirect:"error"});if(!response.ok){console.warn("school walk HTTP",response.status);return reply({error:"walk_unavailable"},502);}
+ const data=await response.json(),route=data.route,props=route?.properties;
+ if(!props||!Number.isFinite(Number(props.totalDistance))||!Number.isFinite(Number(props.totalTime)))return reply({error:"walk_no_route"},422);
+ const lines=[];for(const leg of route.legs||[])for(const step of leg.steps||[]){const points=(step.path?.points||[]).filter((p:any)=>Array.isArray(p)&&p.length>=2&&Number.isFinite(Number(p[0]))&&Number.isFinite(Number(p[1])));if(points.length>1)lines.push(points);}
+ return reply({distance:Number(props.totalDistance),seconds:Number(props.totalTime),lines});
+ }
  if(input.action==="schools"){
  const code=String(input.code??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
  const result=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:code});
