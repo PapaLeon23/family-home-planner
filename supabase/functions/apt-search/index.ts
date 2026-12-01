@@ -321,7 +321,7 @@ Deno.serve(async req=>{
  const region=String(input.region??""),name=String(input.name??"").trim(),dong=cleanDong(input.dong),lotNo=cleanLot(input.lot),year=Number(input.year);
  if(!/^11\d{3}$/.test(region)||!name||name.length>100||!dong||dong.length>50||!lotNo||!Number.isInteger(year))return reply({error:"query"},400);
  const list=new Map<string,any>();let complete=false;
- for(let page=1;page<=12;page++){const r=await publicCall("AptListService4","getSigunguAptList4",{sigunguCode:region,pageNo:String(page),numOfRows:"100"});for(const d of r.records){if(d.kaptCode&&(!d.as3||cleanDong(d.as3)===dong))list.set(String(d.kaptCode),d);}if(r.total>0?page*100>=r.total:r.records.length<100){complete=true;break;}}
+ for(let page=1;page<=12;page++){let r;try{r=await publicCall("AptListService4","getSigunguAptList4",{sigunguCode:region,pageNo:String(page),numOfRows:"100"});}catch(e){const raw=e instanceof Error?e.message:"unknown";const error=/^(?:public_(?:code|http)_[a-zA-Z0-9_-]{1,30}|public_network|public_format|missing_key)$/.test(raw)?raw:"unexpected_error";console.warn("RECOMMEND_REGISTRY_LIST",region,page,error);return reply({detail:null,complete:false,reason:"registry_unavailable",diagnostics:[{name:"시군구 공동주택 목록",code:region,status:"lookup_failed",error}],expected:{dong,lot:lotNo,year}});}for(const d of r.records){if(d.kaptCode&&(!d.as3||cleanDong(d.as3)===dong))list.set(String(d.kaptCode),d);}if(r.total>0?page*100>=r.total:r.records.length<100){complete=true;break;}}
  if(!complete)return reply({detail:null,complete,reason:"incomplete"});
  if(!list.size)return reply({detail:null,complete,reason:"address_not_found"});
  const entries=[...list.values()],checked=new Set<string>(),verified:any[]=[];let failed=0;const checks:any[]=[];
