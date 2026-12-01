@@ -99,8 +99,9 @@ function matchIdentity(target:any,row:any){
 }
 async function tradeIdentity(d:any){
  const raw=String(d.kaptAddr??"");
- const rawDong=raw.match(/(?:^|\s)([가-힣0-9]+(?:동|리|가))(?=\s|$)/g)?.pop()?.trim()||"";
- const rawLot=raw.match(/(?:^|\s)((?:산\s*)?\d+(?:-\d+)?)(?=\s|$)/)?.[1]||"";
+ const parcel=raw.match(/(?:^|\s)([가-힣0-9]+(?:동|리|가))\s+((?:산\s*)?\d+(?:-\d+)?)(?=\s|$|번지|[,(])/);
+ const rawDong=parcel?.[1]||raw.match(/(?:^|\s)([가-힣0-9]+(?:동|리|가))(?=\s|$)/g)?.pop()?.trim()||"";
+ const rawLot=parcel?.[2]||"";
  let region=String(d.bjdCode??"").slice(0,5),dong=cleanDong(rawDong),lots=[cleanLot(rawLot)].filter(Boolean);
  const year=Number(String(d.kaptUsedate??"").slice(0,4))||0;
  // Geocode the official street address, not a user-provided place name.
@@ -323,13 +324,13 @@ Deno.serve(async req=>{
  for(let page=1;page<=12;page++){const r=await publicCall("AptListService4","getSigunguAptList4",{sigunguCode:region,pageNo:String(page),numOfRows:"100"});for(const d of r.records){if(d.kaptCode&&(!d.as3||cleanDong(d.as3)===dong))list.set(String(d.kaptCode),d);}if(r.total>0?page*100>=r.total:r.records.length<100){complete=true;break;}}
  if(!complete)return reply({detail:null,complete,reason:"incomplete"});
  if(!list.size)return reply({detail:null,complete,reason:"address_not_found"});
- const entries=[...list.values()],checked=new Set<string>(),verified:any[]=[];let failed=0;
+ const entries=[...list.values()],checked=new Set<string>(),verified:any[]=[];let failed=0;const checks:any[]=[];
  const check=async(entry:any)=>{const id=String(entry.kaptCode);if(checked.has(id))return;checked.add(id);try{
- const r=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:id}),d=r.records.find((v:any)=>String(v.kaptCode)===id);if(!d){failed++;return;}
- const officialYear=Number(String(d.kaptUsedate??"").slice(0,4));if(officialYear>=1900&&officialYear!==year)return;
- const identity=await tradeIdentity(d);
+ const r=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:id}),d=r.records.find((v:any)=>String(v.kaptCode)===id);if(!d){failed++;checks.push({code:id,name:String(entry.kaptName),status:"detail_missing"});return;}
+ const officialYear=Number(String(d.kaptUsedate??"").slice(0,4));if(officialYear>=1900&&officialYear!==year){checks.push({code:id,name:String(entry.kaptName),status:"year_mismatch",year:officialYear});return;}
+ const identity=await tradeIdentity(d);checks.push({code:id,name:String(d.kaptName),status:addressMatch(identity,region,dong,lotNo,year)?"address_match":"address_mismatch",dong:identity.dong,lots:identity.lots,year:identity.year});
  if(addressMatch(identity,region,dong,lotNo,year)&&!phaseConflict(d.kaptName,name))verified.push({code:id,name:String(d.kaptName),address:String(d.doroJuso||d.kaptAddr||""),households:Number(d.kaptdaCnt)||null,usedDate:String(d.kaptUsedate||"")});
- }catch(e){failed++;console.warn("RECOMMEND_IDENTITY_LOOKUP",e instanceof Error?e.message:"unknown");}};
+ }catch(e){failed++;const raw=e instanceof Error?e.message:"unknown";const error=/^(?:public_(?:code|http)_[a-zA-Z0-9_-]{1,30}|public_network|public_format|missing_identity|missing_key|upstream_http|TimeoutError)$/.test(raw)?raw:"unexpected_error";checks.push({code:id,name:String(entry.kaptName),status:"lookup_failed",error});console.warn("RECOMMEND_IDENTITY_LOOKUP",id,error);}};
  const named=entries.filter(d=>!phaseConflict(d.kaptName,name)&&(cleanName(d.kaptName)===cleanName(name)||sameAlias(d.kaptName,name,dong)));
  const detailReply=(basis:string)=>reply({detail:verified[0],complete:failed===0,reason:null,matchBasis:basis,lookupFailures:failed});
  // Keep the original precise name+address path. Unrelated complexes cannot invalidate it.
@@ -352,7 +353,7 @@ Deno.serve(async req=>{
  if(related.length<=12){for(let i=0;i<related.length;i+=3)await Promise.all(related.slice(i,i+3).map(check));}
  if(verified.length>1)return reply({detail:null,complete:true,reason:"ambiguous"});
  if(verified.length===1&&failed===0)return detailReply("verified_related_address");
- return reply({detail:null,complete:failed===0,reason:failed?"identity_unavailable":related.length>12||poi.length>12?"address_scope_limit":"identity_mismatch",lookupFailures:failed});
+ return reply({detail:null,complete:failed===0,reason:failed?"identity_unavailable":related.length>12||poi.length>12?"address_scope_limit":"identity_mismatch",lookupFailures:failed,diagnostics:checks,expected:{dong,lot:lotNo,year},poiNames});
  }
  if(input.action==="search"){
  const query=String(input.query??"").trim();if(query.length<2||query.length>100)return reply({error:"query"},400);
