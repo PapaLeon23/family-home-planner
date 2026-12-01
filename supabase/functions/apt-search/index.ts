@@ -323,18 +323,36 @@ Deno.serve(async req=>{
  for(let page=1;page<=12;page++){const r=await publicCall("AptListService4","getSigunguAptList4",{sigunguCode:region,pageNo:String(page),numOfRows:"100"});for(const d of r.records){if(d.kaptCode&&(!d.as3||cleanDong(d.as3)===dong))list.set(String(d.kaptCode),d);}if(r.total>0?page*100>=r.total:r.records.length<100){complete=true;break;}}
  if(!complete)return reply({detail:null,complete,reason:"incomplete"});
  if(!list.size)return reply({detail:null,complete,reason:"address_not_found"});
- // Search every registered complex in the legal dong, regardless of its name.
- // Bound workload; never assert uniqueness from a truncated list.
- if(list.size>150)return reply({detail:null,complete:false,reason:"address_scope_limit"});
- const entries=[...list.values()],verified:any[]=[];let failed=0;
- for(let i=0;i<entries.length;i+=5){await Promise.all(entries.slice(i,i+5).map(async entry=>{try{
- const r=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:String(entry.kaptCode)}),d=r.records.find((v:any)=>String(v.kaptCode)===String(entry.kaptCode));if(!d){failed++;return;}
+ const entries=[...list.values()],checked=new Set<string>(),verified:any[]=[];let failed=0;
+ const check=async(entry:any)=>{const id=String(entry.kaptCode);if(checked.has(id))return;checked.add(id);try{
+ const r=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:id}),d=r.records.find((v:any)=>String(v.kaptCode)===id);if(!d){failed++;return;}
  const officialYear=Number(String(d.kaptUsedate??"").slice(0,4));if(officialYear>=1900&&officialYear!==year)return;
- const identity=await tradeIdentity(d);if(addressMatch(identity,region,dong,lotNo,year))verified.push({code:String(d.kaptCode),name:String(d.kaptName),address:String(d.doroJuso||d.kaptAddr||""),households:Number(d.kaptdaCnt)||null,usedDate:String(d.kaptUsedate||"")});
- }catch{failed++;}}));}
- const compatible=verified.filter(v=>!phaseConflict(v.name,name));
- const detail=failed===0&&verified.length===1&&compatible.length===1?compatible[0]:null;
- return reply({detail,complete:failed===0,reason:failed?"identity_unavailable":verified.length>1?"ambiguous":!detail?"identity_mismatch":null,matchBasis:detail?"verified_address":null});
+ const identity=await tradeIdentity(d);
+ if(addressMatch(identity,region,dong,lotNo,year)&&!phaseConflict(d.kaptName,name))verified.push({code:id,name:String(d.kaptName),address:String(d.doroJuso||d.kaptAddr||""),households:Number(d.kaptdaCnt)||null,usedDate:String(d.kaptUsedate||"")});
+ }catch(e){failed++;console.warn("RECOMMEND_IDENTITY_LOOKUP",e instanceof Error?e.message:"unknown");}};
+ const named=entries.filter(d=>!phaseConflict(d.kaptName,name)&&(cleanName(d.kaptName)===cleanName(name)||sameAlias(d.kaptName,name,dong)));
+ const detailReply=(basis:string)=>reply({detail:verified[0],complete:failed===0,reason:null,matchBasis:basis,lookupFailures:failed});
+ // Keep the original precise name+address path. Unrelated complexes cannot invalidate it.
+ if(named.length<=12){for(let i=0;i<named.length;i+=3)await Promise.all(named.slice(i,i+3).map(check));
+ if(verified.length>1)return reply({detail:null,complete:true,reason:"ambiguous"});
+ if(verified.length===1&&failed===0)return detailReply("verified_name_address");}
+ // Resolve the actual parcel with Kakao. Use only apartment POIs whose full legal address matches.
+ const district=entries.find(d=>d.as2)?.as2||"";
+ const address=["서울",district,dong,lotNo].filter(Boolean).join(" ");
+ let poiNames:string[]=[];
+ try{const geo=await kakao("search/address.json",{query:address});const p=geo.documents?.find((v:any)=>{const a=v.address;return a&&String(a.b_code||"").slice(0,5)===region&&cleanDong(a.region_3depth_name)===dong&&cleanLot((a.mountain_yn==="Y"?"산":"")+String(a.main_address_no??"")+(Number(a.sub_address_no)?"-"+a.sub_address_no:""))===lotNo;});
+ if(p){const found=await kakao("search/keyword.json",{query:"아파트",x:String(p.x),y:String(p.y),radius:"300",size:"15",sort:"distance"});
+ poiNames=(found.documents||[]).filter((v:any)=>/주거시설.*아파트|>\s*아파트\s*$/.test(String(v.category_name))&&String(v.address_name||"").endsWith(" "+lotNo)&&String(v.address_name||"").includes(" "+dong+" ")).map((v:any)=>String(v.place_name||""));}}
+ catch(e){console.warn("RECOMMEND_PARCEL_LOOKUP",e instanceof Error?e.message:"unknown");}
+ const poi=entries.filter(d=>!phaseConflict(d.kaptName,name)&&poiNames.some(n=>!phaseConflict(n,d.kaptName)&&(cleanName(n)===cleanName(d.kaptName)||sameAlias(n,d.kaptName,dong))));
+ if(poi.length&&poi.length<=12){for(let i=0;i<poi.length;i+=3)await Promise.all(poi.slice(i,i+3).map(check));if(verified.length>1)return reply({detail:null,complete:true,reason:"ambiguous"});if(verified.length===1&&failed===0)return detailReply("verified_parcel_poi");}
+ // A bounded name containment fallback, never a full dong scan.
+ const n=cleanName(name);
+ const related=entries.filter(d=>{const x=cleanName(d.kaptName);return !checked.has(String(d.kaptCode))&&!phaseConflict(x,n)&&n.length>=2&&x.length>=2&&(x.includes(n)||n.includes(x));});
+ if(related.length<=12){for(let i=0;i<related.length;i+=3)await Promise.all(related.slice(i,i+3).map(check));}
+ if(verified.length>1)return reply({detail:null,complete:true,reason:"ambiguous"});
+ if(verified.length===1&&failed===0)return detailReply("verified_related_address");
+ return reply({detail:null,complete:failed===0,reason:failed?"identity_unavailable":related.length>12||poi.length>12?"address_scope_limit":"identity_mismatch",lookupFailures:failed});
  }
  if(input.action==="search"){
  const query=String(input.query??"").trim();if(query.length<2||query.length>100)return reply({error:"query"},400);
