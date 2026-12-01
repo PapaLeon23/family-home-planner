@@ -135,6 +135,27 @@ Deno.serve(async req=>{
  const input=await req.json();
 
 
+
+ if(input.action==="schools"){
+ const code=String(input.code??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
+ const result=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:code});
+ const apt=result.records.find((v:any)=>String(v.kaptCode)===code);if(!apt)return reply({error:"not_found"},404);
+ const address=String(apt.doroJuso||apt.kaptAddr||"");
+ const geo=await kakao("search/address.json",{query:address});
+ const p=geo.documents?.[0],x=Number(p?.x),y=Number(p?.y);
+ if(!Number.isFinite(x)||!Number.isFinite(y)||x<124||x>132||y<33||y>39)return reply({error:"home_address"},422);
+ const found=new Map<string,any>();let complete=false;
+ for(let page=1;page<=3;page++){
+ const data=await kakao("search/keyword.json",{query:"초등학교",category_group_code:"SC4",x:String(x),y:String(y),radius:"2000",sort:"distance",size:"15",page:String(page)});
+ for(const v of data.documents||[]){
+ if(!/(?:^|>)\s*초등학교\s*$/.test(String(v.category_name))||!String(v.place_name).endsWith("초등학교"))continue;
+ const sx=Number(v.x),sy=Number(v.y),distance=Number(v.distance);if(!Number.isFinite(sx)||!Number.isFinite(sy)||!Number.isFinite(distance)||distance>2000)continue;
+ found.set(String(v.id),{id:String(v.id),name:String(v.place_name),address:String(v.road_address_name||v.address_name||""),x:sx,y:sy,distance,phone:String(v.phone||"")});
+ }
+ if(data.meta?.is_end===true){complete=true;break;}
+ }
+ return reply({home:{x,y},address,schools:[...found.values()].sort((a,b)=>a.distance-b.distance),complete,assignment:null});
+ }
  if(input.action==="childcare"){
  const code=String(input.code??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
  const result=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:code});
