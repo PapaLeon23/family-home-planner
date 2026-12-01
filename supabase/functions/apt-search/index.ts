@@ -136,6 +136,33 @@ Deno.serve(async req=>{
 
 
 
+
+ if(input.action==="neighborhood"){
+ const code=String(input.code??""),group=String(input.group??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
+ type Spec={id:string;label:string;query?:string;category?:string;radius:number;limit:number;pattern?:RegExp};
+ const groups:Record<string,Spec[]>={
+ medical:[{id:"pediatrics",label:"소아청소년과",query:"소아청소년과",category:"HP8",radius:2000,limit:3,pattern:/소아청소년과|소아과/},{id:"ent",label:"이비인후과",query:"이비인후과",category:"HP8",radius:2000,limit:2,pattern:/이비인후과/},{id:"emergency",label:"응급실",query:"응급실",category:"HP8",radius:10000,limit:2,pattern:/응급실|응급의료센터|응급센터/},{id:"pharmacy",label:"약국",category:"PM9",radius:1000,limit:2}],
+ shopping:[{id:"mart",label:"대형마트",category:"MT1",radius:3000,limit:2},{id:"supermarket",label:"슈퍼마켓",query:"슈퍼마켓",radius:1000,limit:3,pattern:/슈퍼|마트|식자재/},{id:"mall",label:"백화점·쇼핑몰",query:"쇼핑몰",radius:5000,limit:2,pattern:/쇼핑몰|백화점|복합쇼핑/},{id:"market",label:"전통시장",query:"전통시장",radius:2000,limit:2,pattern:/시장/},{id:"convenience",label:"편의점",category:"CS2",radius:500,limit:2}],
+ leisure:[{id:"park",label:"어린이공원·놀이터",query:"어린이공원",radius:1000,limit:3,pattern:/공원|놀이터/},{id:"kids",label:"키즈카페",query:"키즈카페",radius:2000,limit:3,pattern:/키즈카페|키즈파크|키즈룸/},{id:"library",label:"도서관",query:"공공도서관",radius:3000,limit:2,pattern:/도서관/},{id:"carecenter",label:"육아지원 시설",query:"육아종합지원센터",radius:3000,limit:2,pattern:/육아종합지원|공동육아|육아지원/}],
+ education:[{id:"kindergarten",label:"유치원",query:"유치원",category:"PS3",radius:1500,limit:3,pattern:/유치원/},{id:"english",label:"영어학원",query:"영어학원",category:"AC5",radius:1500,limit:2},{id:"math",label:"수학학원",query:"수학학원",category:"AC5",radius:1500,limit:2},{id:"sports",label:"태권도",query:"태권도",radius:1500,limit:2,pattern:/태권도/},{id:"arts",label:"미술·음악학원",query:"예체능학원",category:"AC5",radius:1500,limit:2,pattern:/미술|음악|피아노/}],
+ transit:[{id:"subway",label:"지하철역",category:"SW8",radius:2000,limit:2},{id:"bus",label:"버스정류장",query:"버스정류장",radius:500,limit:3,pattern:/버스정류장|버스정류소/}]
+ };
+ const specs=groups[group];if(!specs)return reply({error:"group"},400);
+ const detail=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:code});const apt=detail.records.find((v:any)=>String(v.kaptCode)===code);if(!apt)return reply({error:"not_found"},404);
+ let point:any=null;for(const address of [...new Set([String(apt.doroJuso||""),String(apt.kaptAddr||"")].filter(Boolean))]){try{const geo=await kakao("search/address.json",{query:address});if(geo.documents?.[0]){point=geo.documents[0];break;}}catch{}}
+ const x=Number(point?.x),y=Number(point?.y);if(!Number.isFinite(x)||!Number.isFinite(y)||x<124||x>132||y<33||y>39)return reply({error:"home_address"},422);
+ const dist=(a:number,b:number)=>{const t=Math.PI/180,h=Math.sin((b-y)*t/2)**2+Math.cos(y*t)*Math.cos(b*t)*Math.sin((a-x)*t/2)**2;return Math.round(6371000*2*Math.asin(Math.sqrt(Math.min(1,h))));};
+ const sections=await Promise.all(specs.map(async spec=>{
+ try{const params:Record<string,string>={x:String(x),y:String(y),radius:String(spec.radius),sort:"distance",size:"15"};if(spec.category)params.category_group_code=spec.category;if(spec.query)params.query=spec.query;
+ const data=await kakao(spec.query?"search/keyword.json":"search/category.json",params);if(!Array.isArray(data.documents))throw Error("invalid_response");
+ const found=new Map<string,any>();
+ for(const p of data.documents){const name=String(p.place_name||""),category=String(p.category_name||""),sx=Number(p.x),sy=Number(p.y);if(!name||!Number.isFinite(sx)||!Number.isFinite(sy)||sx<124||sx>132||sy<33||sy>39)continue;if(spec.pattern&&!spec.pattern.test(name+" "+category))continue;const distance=dist(sx,sy);if(distance>spec.radius)continue;
+ const id=String(p.id||name+" "+p.address_name);found.set(id,{id,name,category,address:String(p.road_address_name||p.address_name||""),phone:String(p.phone||""),x:sx,y:sy,distance});}
+ return {id:spec.id,label:spec.label,radius:spec.radius,places:[...found.values()].sort((a,b)=>a.distance-b.distance).slice(0,spec.limit),status:"ok"};
+ }catch{console.warn("neighborhood search failed",spec.id);return {id:spec.id,label:spec.label,radius:spec.radius,places:[],status:"unavailable"};}
+ }));
+ return reply({home:{x,y},group,sections});
+ }
  if(input.action==="school_walk"){
  const coords=[input.from?.x,input.from?.y,input.to?.x,input.to?.y].map(Number);
  const [x,y,ex,ey]=coords;if(!coords.every(Number.isFinite)||x<124||x>132||ex<124||ex>132||y<33||y>39||ey<33||ey>39)return reply({error:"coordinates"},400);
