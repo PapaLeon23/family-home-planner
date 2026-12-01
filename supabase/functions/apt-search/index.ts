@@ -299,16 +299,17 @@ Deno.serve(async req=>{
  if(input.action==="match"){
  const name=String(input.name??"").trim(),x=Number(input.x),y=Number(input.y);
  if(name.length<2||name.length>100||!Number.isFinite(x)||!Number.isFinite(y)||x<124||x>132||y<33||y>39)return reply({error:"query"},400);
- const region=await kakao("geo/coord2regioncode.json",{x:String(x),y:String(y)});
+ let region:any;try{region=await kakao("geo/coord2regioncode.json",{x:String(x),y:String(y)});}catch(e){console.warn("MATCH_REGION",e instanceof Error?e.message:"unknown");return reply({error:"match_region_unavailable"},502);}
  const code=String((region.documents||[]).find((d:any)=>d.region_type==="B")?.code??"").slice(0,5);
  if(!/^\d{5}$/.test(code))return reply({candidates:[],complete:false});
- const n=norm(name);const candidates:any[]=[];let complete=false;
+ const n=norm(name);const candidates:any[]=[];let complete=false;let failure="";
  for(let page=1;page<=12;page++){
- const result=await publicCall("AptListService4","getSigunguAptList4",{sigunguCode:code,pageNo:String(page),numOfRows:"100"});
+ let result;try{result=await publicCall("AptListService4","getSigunguAptList4",{sigunguCode:code,pageNo:String(page),numOfRows:"100"});}catch(e){failure=String(e instanceof Error?e.message:"unknown").replace(/[^A-Za-z0-9_-]/g,"").slice(0,60);console.warn("MATCH_PUBLIC_LIST",failure);break;}
  for(const d of result.records){const v=norm(d.kaptName);if(d.kaptCode&&v&&(v===n||v.includes(n)||n.includes(v)))candidates.push({code:String(d.kaptCode),name:String(d.kaptName),address:String(d.kaptAddr??d.doroJuso??d.as1??"")+(d.as2?" "+d.as2:"")+(d.as3?" "+d.as3:""),exact:v===n});}
  if((result.total>0&&page*100>=result.total)||result.records.length<100){complete=true;break;}
  }
- return reply({candidates:[...new Map(candidates.map(d=>[d.code,d])).values()].sort((a,b)=>Number(b.exact)-Number(a.exact)).slice(0,30),complete});
+ if(failure&&!candidates.length)return reply({error:"match_"+failure},502);
+ return reply({failure:failure||null,candidates:[...new Map(candidates.map(d=>[d.code,d])).values()].sort((a,b)=>Number(b.exact)-Number(a.exact)).slice(0,30),complete});
  }
  if(input.action==="trades"){
  const code=String(input.code??"");const months=Array.isArray(input.months)?[...new Set(input.months.map(String))]:[];
