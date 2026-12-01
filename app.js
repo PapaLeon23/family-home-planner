@@ -278,7 +278,7 @@ async function renderNeighborhood(panel,d,epoch){
  const status=aptText('p','','muted');status.setAttribute('role','status');
  const details=document.createElement('div');details.className='neighborhood-details';
  const mapEl=document.createElement('div');mapEl.className='apt-map';mapEl.hidden=true;
- const note=aptText('small','출처: 카카오 장소 검색 · 직선거리 기준 · 시설 운영 및 진료시간은 별도 확인 필요','muted');
+ const note=aptText('small','출처: 카카오 장소 검색 · 버스정류소: TAGO 우선 · 직선거리 기준','muted');
  const footer=document.createElement('div');footer.className='commute-footer';
  const retry=aptText('button','다시 조회','secondary');retry.type='button';footer.append(retry,note);
  panel.append(tabs,aptText('h4','시설별 최단거리','neighborhood-summary-heading'),summary,status,details,mapEl,footer);
@@ -301,9 +301,9 @@ async function renderNeighborhood(panel,d,epoch){
  summary.replaceChildren();details.replaceChildren();
  const unique=new Set(data.sections.flatMap(g=>g.places.map(p=>p.id)));const failed=data.sections.filter(g=>g.status!=='ok').length;
  status.textContent='가까운 시설 '+unique.size+'곳 표시'+(failed?' · 일부 시설 검색 실패':'');
- for(const g of data.sections){const metric=document.createElement('div');metric.className='metric';metric.append(aptText('small',g.label));metric.append(aptText('strong',g.status!=='ok'?'조회 실패':g.places.length?distance(g.places[0].distance):'검색 결과 없음'),aptText('small',g.places[0]?.name||'반경 '+distance(g.radius)));summary.append(metric);
+ for(const g of data.sections){const metric=document.createElement('div');metric.className='metric';metric.append(aptText('small',g.label));metric.append(aptText('strong',g.places.length?distance(g.places[0].distance):g.status!=='ok'?'확인 불가':'검색 결과 없음'),aptText('small',g.places[0]?.name||'반경 '+distance(g.radius)));summary.append(metric);
  const section=document.createElement('section');section.className='neighborhood-section';section.append(aptText('h3',g.label),aptText('small','검색 반경 '+distance(g.radius),'muted'));
- if(g.status!=='ok')section.append(aptText('p','현재 검색할 수 없습니다. 다시 조회해 주세요.','muted'));else if(!g.places.length)section.append(aptText('p','검색된 시설이 없습니다.','muted'));
+ if(g.id==='bus'){section.append(aptText('small',g.source==='TAGO'?'출처: 국토교통부 TAGO 정류소 좌표':'공식 정류소 조회 불가 · 지도 검색 보조 결과','muted'));if(g.status!=='ok')section.append(aptText('p','공식 정류소 정보를 확인하지 못했습니다. 검색 결과가 없어도 실제 정류장이 없다는 의미는 아닙니다.','muted'));else if(!g.places.length)section.append(aptText('p','공식 데이터에서 반경 내 정류소가 조회되지 않았습니다.','muted'));}else if(g.status!=='ok')section.append(aptText('p','현재 검색할 수 없습니다. 다시 조회해 주세요.','muted'));else if(!g.places.length)section.append(aptText('p','검색된 시설이 없습니다.','muted'));
  for(const p of g.places){const card=document.createElement('div');card.className='tile neighborhood-place';const top=document.createElement('div');top.className='neighborhood-place-top';const title=document.createElement('div');title.append(aptText('strong',p.name),aptText('small',p.address||''));top.append(title,aptText('strong',distance(p.distance),'neighborhood-distance'));card.append(top);
  if(p.phone)card.append(aptText('small','전화 '+p.phone));if(selected==='medical')card.append(aptText('small',g.id==='emergency'?'응급실 운영 여부와 수용 가능 여부 확인 필요':'야간·주말 진료 여부 확인 필요','muted'));if(g.id==='bus')card.append(aptText('small','정류장 검색 결과 · 노선 및 운행정보는 카카오맵 확인','muted'));
  const actions=document.createElement('div');actions.className='neighborhood-actions';const btn=aptText('button','도보 경로 조회','secondary');btn.type='button';const label=aptText('small','','muted');btn.onclick=()=>walk(data,p,btn,label,version);actions.append(btn,mapLink(data.home,p,true),mapLink(data.home,p,false));card.append(actions,label);section.append(card);}
