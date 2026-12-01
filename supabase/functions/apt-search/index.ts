@@ -134,6 +134,26 @@ Deno.serve(async req=>{
  if(!member.ok||!(await member.json()).length)return reply({error:"access"},403);
  const input=await req.json();
 
+
+ if(input.action==="childcare"){
+ const code=String(input.code??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
+ const result=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:code});
+ const apt=result.records.find((v:any)=>String(v.kaptCode)===code);if(!apt)return reply({error:"not_found"},404);
+ const geo=await kakao("search/address.json",{query:String(apt.doroJuso||apt.kaptAddr||"")});
+ const point=geo.documents?.[0];if(!point)return reply({error:"home_address"},422);
+ const region=String(point.address?.b_code||apt.bjdCode||"").slice(0,5);if(!/^\d{5}$/.test(region))return reply({error:"region"},422);
+ const key=Deno.env.get("CHILDCARE_BASIC_API_KEY")?.trim();if(!key)return reply({error:"childcare_config"},503);
+ const url=new URL("https://api.childcare.go.kr/mediate/rest/cpmsapi030/cpmsapi030/request");url.searchParams.set("key",key);url.searchParams.set("arcode",region);url.searchParams.set("stcode","");
+ const response=await fetch(url,{signal:AbortSignal.timeout(20000),redirect:"error"});if(!response.ok)throw Error("childcare_http_"+response.status);
+ const raw=await response.text();const decode=(v:string)=>v.trim().replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,"$1").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&amp;/g,"&");
+ const records=Array.from(raw.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gi),m=>Object.fromEntries(Array.from(m[1].matchAll(/<([A-Za-z][A-Za-z0-9_]*)>([\s\S]*?)<\/\1>/g),v=>[v[1].toLowerCase(),decode(v[2])])));
+ if(!records.length){console.warn("childcare empty response",raw.match(/\b(?:ERROR|INFO)-\d{3}\b/)?.[0]||"unknown");return reply({error:"childcare_unavailable"},502);}
+ const x=Number(point.x),y=Number(point.y);
+ const dist=(a:number,b:number)=>{const r=Math.PI/180,h=Math.sin((b-y)*r/2)**2+Math.cos(y*r)*Math.cos(b*r)*Math.sin((a-x)*r/2)**2;return Math.round(6371000*2*Math.asin(Math.sqrt(Math.min(1,h))));};
+ const number=(v:unknown)=>String(v??"").trim()!==""&&Number.isFinite(Number(v))?Number(v):null;
+ const facilities=records.filter(v=>v.crname&&v.crstatusname==="정상"&&Number(v.lo)>=124&&Number(v.lo)<=132&&Number(v.la)>=33&&Number(v.la)<=39).map(v=>({id:v.stcode,name:v.crname,type:v.crtypename,address:v.craddr,phone:v.crtelno,capacity:number(v.crcapat),enrolled:number(v.crchcnt),special:v.crspec,x:Number(v.lo),y:Number(v.la),distance:dist(Number(v.lo),Number(v.la)),ages:Array.from({length:6},(_,i)=>({age:i,classes:number(v["class_cnt_0"+i]),children:number(v["child_cnt_0"+i])}))})).filter(v=>v.distance<=1500).sort((a,b)=>a.distance-b.distance);
+ return reply({home:{x,y},facilities:facilities.slice(0,40),total:facilities.length,scope:"same_district",radius:1500});
+ }
  if(input.action==="commute"){
  const code=String(input.code??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
  const memberships=await fetch(base+"/rest/v1/family_access?select=family_id",{headers,signal:AbortSignal.timeout(8000)});
