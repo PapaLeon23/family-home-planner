@@ -83,7 +83,7 @@ async function tradeIdentity(d:any){
 }
 
 async function tradeMonth(code:string,month:string,target:any){
- const key="v4:"+code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
+ const key="v5:"+code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
  const region=target.region;
  const candidates=new Map<string,any>();
  const diagnostics:any[]=[];
@@ -103,7 +103,7 @@ async function tradeMonth(code:string,month:string,target:any){
  const area=Number(v.excluUseAr),year=Number(v.dealYear),m=Number(v.dealMonth),day=Number(v.dealDay);
  const amount=money(type==="sale"?v.dealAmount:v.deposit),monthly=type==="rent"?money(v.monthlyRent):0;
  if(!Number.isFinite(area)||area<=0||!amount||monthly===null||year*100+m!==Number(month)||day<1||day>31)continue;
- const record={matchBasis:basis,reportedName:String(v.aptNm??""),type:type==="sale"?"sale":monthly>0?"monthly":"rent",area,date:String(year)+"-"+String(m).padStart(2,"0")+"-"+String(day).padStart(2,"0"),floor:String(v.floor??""),amount,monthly,contractType:String(v.contractType??"")};
+ const record={matchBasis:basis,reportedName:String(v.aptNm??""),type:type==="sale"?"sale":monthly>0?"monthly":"rent",area,date:String(year)+"-"+String(m).padStart(2,"0")+"-"+String(day).padStart(2,"0"),floor:String(v.floor??""),amount,monthly,registrationDate:type==="sale"&&/^\d{4}[-.]?\d{2}[-.]?\d{2}$/.test(String(v.rgstDate??"").trim())?String(v.rgstDate).trim().replace(/\./g,"-").replace(/^(\d{4})(\d{2})(\d{2})$/,"$1-$2-$3"):"",contractType:String(v.contractType??"").trim()};
  if(basis==="review_phase"){const id=JSON.stringify([record.reportedName,cleanLot(v.jibun),Number(v.buildYear)]);const c=candidates.get(id)||{id,name:record.reportedName,lot:cleanLot(v.jibun),year:Number(v.buildYear),rows:[]};c.rows.push(record);candidates.set(id,c);}else rows.push(record);
  }
  if(result.total>0?page*1000>=result.total:result.records.length<1000)break;
