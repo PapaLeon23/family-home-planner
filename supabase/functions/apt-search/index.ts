@@ -86,7 +86,13 @@ function matchIdentity(target:any,row:any){
  if(!lot||!target.lots.length)return sameYear?"exact_name_year":null;
  return null;
  }
- if(sameLot&&sameYear&&sameAlias(target.name,row.aptNm,target.dong))return "alias_address";
+ if(sameLot&&sameYear&&!phaseConflict(target.name,row.aptNm)){
+ if(sameAlias(target.name,row.aptNm,target.dong))return "alias_address";
+ // Strip only the verified district prefix, and only when parcel and year agree.
+ // Never strip rental, numbered phase, or other distinguishing suffixes.
+ const district=cleanName(target.district).replace(/구$/,"");
+ if(district.length>=2){const strip=(v:unknown)=>{const n=aliasName(v,target.dong);return n.startsWith(district)&&n.length-district.length>=2?n.slice(district.length):n;};if(strip(target.name)===strip(row.aptNm))return "district_alias_address";}
+ }
  if(sameLot&&sameYear&&!phaseConflict(target.name,row.aptNm))return "review_address";
  if(p.base!==t.base||t.base.length<3)return null;
  if(t.number!==null&&p.number!==t.number)return null;
@@ -116,11 +122,12 @@ async function tradeIdentity(d:any){
  }}
  }catch{console.warn("trade identity geocode unavailable");}}
  if(!/^\d{5}$/.test(region)||!dong)throw Error("missing_identity");
- return {name:String(d.kaptName??""),region,dong,lots,year};
+ const district=raw.match(/(?:^|\s)([가-힣]+구)(?=\s|$)/)?.[1]||String(d.doroJuso??"").match(/(?:^|\s)([가-힣]+구)(?=\s|$)/)?.[1]||"";
+ return {name:String(d.kaptName??""),region,dong,lots,year,district};
 }
 
 async function tradeMonth(code:string,month:string,target:any){
- const key="v7:"+code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
+ const key="v8:"+code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
  const region=target.region;
  const candidates=new Map<string,any>();
  const diagnostics:any[]=[];
