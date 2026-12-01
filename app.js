@@ -1,6 +1,21 @@
 const BASE='https://aizqybcctxbwenjwgefj.supabase.co';
 const KEY='sb_publishable_Wy9c66G7-QgBeDQQA09hsQ_-oAvYkZP';
 const $=s=>document.querySelector(s);
+ // Legacy browsers may navigate backwards on Backspace outside editable controls.
+ function backspaceEditsText(target){
+ if(!target)return false;
+ if(target.isContentEditable)return true;
+ const tag=String(target.tagName||'').toUpperCase();
+ if(tag==='TEXTAREA')return !target.disabled&&!target.readOnly;
+ if(tag!=='INPUT'||target.disabled||target.readOnly)return false;
+ return ['text','search','email','password','tel','url','number','date','datetime-local','month','week','time'].includes(String(target.type||'text').toLowerCase());
+ }
+ document.addEventListener('keydown',e=>{
+ if(e.key!=='Backspace'||e.defaultPrevented||e.isComposing)return;
+ const target=e.composedPath?.()[0]||e.target;
+ if(!backspaceEditsText(target))e.preventDefault();
+ },true);
+
 let session=null;
 async function request(path,options={}){const response=await fetch(BASE+path,{...options,headers:{apikey:KEY,'Content-Type':'application/json',...(options.headers||{})}});let data;try{data=await response.json()}catch{data=null}return {ok:response.ok,status:response.status,data};}
 $('#login').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;try{const r=await request('/auth/v1/token?grant_type=password',{method:'POST',body:JSON.stringify({email:$('#email').value,password:$('#password').value})});if(!r.ok||!r.data?.access_token){$('#authStatus').textContent='로그인 실패: 이메일, 비밀번호 또는 계정 활성화 상태를 확인하세요.';return}session=r.data;$('#authStatus').textContent='로그인 성공';$('#login').hidden=true;$('#logout').hidden=false;$('#loginScreen').hidden=true;$('#appScreen').hidden=false;showPage('home')}catch{$('#authStatus').textContent='네트워크 오류'}finally{$('#password').value='';b.disabled=false}};
