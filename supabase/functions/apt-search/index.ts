@@ -7,13 +7,38 @@ async function jsonFetch(url:URL,headers:Record<string,string>={}){
  if(!res.ok)throw Error("upstream_http");
  return await res.json();
 }
+function publicResult(parsed:any,operation:string){
+ const response=parsed?.response||parsed;
+ const header=response?.header||parsed?.OpenAPI_ServiceResponse?.cmmMsgHeader||parsed?.cmmMsgHeader||response?.cmmMsgHeader||{};
+ const rawCode=header.resultCode??header.returnReasonCode??response?.resultCode??response?.returnReasonCode??response?.code??response?.error?.code;
+ const code=String(rawCode??"").trim().replace(/[^a-zA-Z0-9_-]/g,"").slice(0,30);
+ if(!["0","00","000","NORMAL_SERVICE"].includes(code)){
+ const msg=String(header.resultMsg??header.errMsg??header.returnAuthMsg??response?.message??response?.error?.message??"");
+ const kind=/quota|limit|exceed|초과|한도/i.test(msg)?"quota":/key|auth|denied|인증|권한/i.test(msg)?"auth":/timeout|temporar|unavailable|시간 초과|일시/i.test(msg)?"temporary":"unknown";
+ const keys=(v:any)=>v&&typeof v==="object"?Object.keys(v).filter(k=>/^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(k)).slice(0,12):[];
+ console.warn("PUBLIC_API_DIAG "+JSON.stringify({operation,code:code||"missing",kind,rootKeys:keys(parsed),responseKeys:keys(response),headerKeys:keys(header)}));
+ throw Error("public_code_"+(code||kind));
+ }
+ const body=response?.body||{};const items=body.items?.item??body.item??body.items??(body.kaptCode?body:null);
+ return {records:Array.isArray(items)?items:items&&typeof items==="object"?[items]:[],total:Number(body.totalCount??0)};
+}
+const publicInfoCache=new Map<string,{expires:number,data:any}>();
+const publicInfoPending=new Map<string,Promise<any>>();
 async function publicCall(service:string,operation:string,params:Record<string,string>){
+ const ttl=operation==="getAphusBassInfoV5"?7*86400000:service==="AptListService4"?86400000:0;
+ const id=JSON.stringify([service,operation,Object.entries(params).sort()]);const cached=ttl?publicInfoCache.get(id):null;
+ if(cached&&cached.expires>Date.now())return cached.data;
+ if(ttl&&publicInfoPending.has(id))return publicInfoPending.get(id);
+ const task=(async()=>{for(let attempt=0;;attempt++){try{const result=await publicCallOnce(service,operation,params);if(ttl&&result.records.length){if(publicInfoCache.size>=500)publicInfoCache.delete(publicInfoCache.keys().next().value!);publicInfoCache.set(id,{expires:Date.now()+ttl,data:result});}return result;}catch(e){const code=e instanceof Error?e.message:"unknown";const transient=/^public_http_(?:500|502|503|504)$|^public_code_(?:01|02|04|05|unknown|temporary)$|^public_format$|^public_network$/.test(code);if(attempt>=1||!transient)throw e;await new Promise(resolve=>setTimeout(resolve,350));}}})();
+ if(ttl)publicInfoPending.set(id,task);try{return await task;}finally{if(ttl)publicInfoPending.delete(id);}
+}
+async function publicCallOnce(service:string,operation:string,params:Record<string,string>){
  let key=Deno.env.get("PUBLIC_DATA_API_KEY")?.trim()||"";
  if(!key)throw Error("missing_key");
  try{if(/%[0-9a-f]{2}/i.test(key))key=decodeURIComponent(key)}catch{}
  const url=new URL("https://apis.data.go.kr/1613000/"+service+"/"+operation);
  for(const [k,v] of Object.entries({...params,serviceKey:key}))url.searchParams.set(k,v);
- const res=await fetch(url,{signal:AbortSignal.timeout(12000),redirect:"error"});
+ let res:Response;try{res=await fetch(url,{signal:AbortSignal.timeout(12000),redirect:"error"});}catch{throw Error("public_network");}
  if(!res.ok)throw Error("public_http_"+res.status);
  const raw=await res.text();let parsed:any;
  try{parsed=JSON.parse(raw)}catch{
@@ -24,10 +49,7 @@ async function publicCall(service:string,operation:string,params:Record<string,s
  const rows=Array.from(raw.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gi),m=>Object.fromEntries(Array.from(m[1].matchAll(/<([A-Za-z][A-Za-z0-9_]*)>([\s\S]*?)<\/\1>/g),v=>[v[1],decode(v[2])])));
  parsed={response:{header:{resultCode},body:{items:{item:rows},totalCount:field("totalCount")||rows.length}}};
  }
- const response=parsed?.response||parsed;
- if(!["0","00","000","NORMAL_SERVICE"].includes(String(response?.header?.resultCode)))throw Error("public_code_"+String(response?.header?.resultCode??"unknown").replace(/[^a-zA-Z0-9_-]/g,"").slice(0,30));
- const body=response?.body||{};const items=body.items?.item??body.item??body.items??(body.kaptCode?body:null);
- return {records:Array.isArray(items)?items:items&&typeof items==="object"?[items]:[],total:Number(body.totalCount??0)};
+ return publicResult(parsed,operation);
 }
 // Short-lived per-instance cache: never cache failed or truncated queries.
 const tradeCache=new Map<string,{expires:number,data:any}>();
