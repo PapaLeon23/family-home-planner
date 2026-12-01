@@ -193,6 +193,28 @@ async function recommendationParcel(input:any){
  return {point,address,region};
 }
 
+function parseSeoulStops(raw:string){
+ let rows:any[]=[];let code="";
+ try{const obj=JSON.parse(raw),root=obj.ServiceResult||obj,header=root.msgHeader||root.MsgHeader||{},body=root.msgBody||root.MsgBody||{};code=String(header.headerCd??header.headerCD??"");const items=body.itemList??body.StationList??[];rows=Array.isArray(items)?items:items&&typeof items==="object"?[items]:[];}catch{
+ const get=(v:string,k:string)=>v.match(new RegExp("<"+k+">([\\s\\S]*?)</"+k+">","i"))?.[1]?.trim().replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,"$1").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">")||"";
+ code=get(raw,"headerCd");rows=Array.from(raw.matchAll(/<itemList(?:\s[^>]*)?>([\s\S]*?)<\/itemList>/gi),m=>Object.fromEntries(["stationId","stationNm","stnNm","arsId","gpsX","gpsY"].map(k=>[k,get(m[1],k)])));
+ }
+ if(code!=="0"&&code!=="00"){if(code==="4")return [];throw Error("seoul_bus_code_"+(/^\d{1,3}$/.test(code)?code:"unknown"));}
+ const out=rows.map(v=>({id:String(v.stationId||v.stId||v.arsId||""),name:String(v.stationNm||v.stnNm||v.stNm||"").trim(),ars:String(v.arsId||""),x:Number(v.gpsX),y:Number(v.gpsY)})).filter(v=>v.id&&v.name&&v.x>=124&&v.x<=132&&v.y>=33&&v.y<=39);
+ if(rows.length&&!out.length)throw Error("seoul_bus_coordinate_format");return out;
+}
+const seoulBusCache=new Map<string,{expires:number,rows:any[]}>();
+async function seoulNearbyStops(x:number,y:number,radius:number){
+ const key=Deno.env.get("SEOUL_OPEN_API_KEY")?.trim();if(!key)throw Error("seoul_bus_missing_key");
+ const cacheKey=x.toFixed(5)+":"+y.toFixed(5)+":"+radius,old=seoulBusCache.get(cacheKey);if(old&&old.expires>Date.now())return old.rows;
+ const url=new URL("https://ws.bus.go.kr/api/rest/stationinfo/getStationByPos");
+ let decoded=key;try{if(/%[0-9a-f]{2}/i.test(key))decoded=decodeURIComponent(key);}catch{}
+ for(const [k,v] of Object.entries({serviceKey:decoded,tmX:String(x),tmY:String(y),radius:String(Math.min(500,radius)),resultType:"json"}))url.searchParams.set(k,v);
+ let response:Response;try{response=await fetch(url,{signal:AbortSignal.timeout(8000),redirect:"error"});}catch{throw Error("seoul_bus_network");}
+ if(!response.ok)throw Error("seoul_bus_http_"+response.status);
+ const rows=parseSeoulStops(await response.text());if(rows.length){if(seoulBusCache.size>=200)seoulBusCache.delete(seoulBusCache.keys().next().value!);seoulBusCache.set(cacheKey,{expires:Date.now()+3600000,rows});}return rows;
+}
+
 Deno.serve(async req=>{
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
  if(req.method!=="POST")return reply({error:"method"},405);
@@ -228,12 +250,13 @@ Deno.serve(async req=>{
  const dist=(a:number,b:number)=>{const t=Math.PI/180,h=Math.sin((b-y)*t/2)**2+Math.cos(y*t)*Math.cos(b*t)*Math.sin((a-x)*t/2)**2;return Math.round(6371000*2*Math.asin(Math.sqrt(Math.min(1,h))));};
  const sections=await Promise.all(specs.map(async spec=>{
  if(spec.id==="bus"){
- const found:any[]=[];let tagoOk=false,kakaoOk=false;
+ const found:any[]=[];let tagoOk=false,kakaoOk=false,seoulOk=false;let seoulError="";
  const add=(p:any)=>{if(!p.name||!Number.isFinite(p.x)||!Number.isFinite(p.y)||p.x<124||p.x>132||p.y<33||p.y>39||p.distance>spec.radius)return;if(found.some(q=>q.id===p.id||(norm(q.name)===norm(p.name)&&Math.hypot((q.x-p.x)*88000,(q.y-p.y)*111000)<15)))return;found.push(p);};
+ try{const rows=await seoulNearbyStops(x,y,spec.radius);seoulOk=true;for(const v of rows)add({id:"seoul:"+v.id,name:v.name,category:"버스정류소",address:v.ars?"정류소 번호 "+v.ars:"정류소 ID "+v.id,phone:"",x:v.x,y:v.y,distance:dist(v.x,v.y)});if(found.length>=spec.limit)return {id:spec.id,label:spec.label,radius:500,places:found.sort((a,b)=>a.distance-b.distance).slice(0,spec.limit),status:"ok",source:"Seoul"};}catch(e){const msg=e instanceof Error?e.message:"unknown";seoulError=/^seoul_bus_[a-z0-9_]+$/.test(msg)?msg:"seoul_bus_unknown";console.warn("SEOUL_BUS_LOOKUP",seoulError);}
  try{for(let page=1;page<=5;page++){const r=await publicCall("BusSttnInfoInqireService","getCrdntPrxmtSttnList",{gpsLati:String(y),gpsLong:String(x),pageNo:String(page),numOfRows:"100",_type:"json"});for(const v of r.records){const sx=Number(v.gpslong??v.gpsLong),sy=Number(v.gpslati??v.gpsLati),name=String(v.nodenm??v.nodeNm??"").trim(),node=String(v.nodeid??v.nodeId??"").trim();if(!node)continue;add({id:"tago:"+node,name,category:"버스정류소",address:"정류소 ID "+node,phone:"",x:sx,y:sy,distance:dist(sx,sy)});}if(r.total>0?page*100>=r.total:r.records.length<100){tagoOk=true;break;}}}catch(e){console.warn("bus TAGO unavailable",e instanceof Error?e.message:"unknown");}
  for(const query of ["버스정류장","버스정류소","버스승강장"]){try{const data=await kakao("search/keyword.json",{query,x:String(x),y:String(y),radius:String(spec.radius),sort:"distance",size:"15"});if(!Array.isArray(data.documents))continue;kakaoOk=true;for(const p of data.documents){const name=String(p.place_name||""),category=String(p.category_name||""),sx=Number(p.x),sy=Number(p.y);if(!/버스.*(?:정류장|정류소|승강장)/.test(name+" "+category))continue;add({id:"kakao:"+String(p.id||name+sx+sy),name,category,address:String(p.road_address_name||p.address_name||""),phone:"",x:sx,y:sy,distance:dist(sx,sy)});}}catch{}}
  const places=found.sort((a,b)=>a.distance-b.distance).slice(0,spec.limit);
- return {id:spec.id,label:spec.label,radius:spec.radius,places,status:tagoOk&&kakaoOk?"ok":tagoOk||kakaoOk||places.length?"partial":"unavailable",source:tagoOk&&kakaoOk?"TAGO + Kakao":tagoOk?"TAGO":kakaoOk?"Kakao fallback":"unavailable"};
+ return {id:spec.id,label:spec.label,radius:spec.radius,places,status:seoulOk&&places.length?"ok":tagoOk&&kakaoOk?"ok":seoulOk||tagoOk||kakaoOk||places.length?"partial":"unavailable",source:seoulOk?(tagoOk||kakaoOk?"Seoul + fallback":"Seoul"):tagoOk&&kakaoOk?"TAGO + Kakao":tagoOk?"TAGO":kakaoOk?"Kakao fallback":"unavailable",seoulError};
  }
  try{const params:Record<string,string>={x:String(x),y:String(y),radius:String(spec.radius),sort:"distance",size:"15"};if(spec.category)params.category_group_code=spec.category;if(spec.query)params.query=spec.query;
  const data=await kakao(spec.query?"search/keyword.json":"search/category.json",params);if(!Array.isArray(data.documents))throw Error("invalid_response");
