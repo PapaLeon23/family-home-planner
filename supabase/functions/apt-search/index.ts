@@ -61,6 +61,15 @@ const cleanName=(v:unknown)=>String(v??"").normalize("NFKC").toLowerCase().repla
 const phase=(v:unknown)=>{const n=cleanName(v);const m=n.match(/^(.+?)(?:제)?(\d+)(단지|차)$/);return m?{base:m[1],number:Number(m[2]),kind:m[3]}:{base:n,number:null,kind:""};};
 const cleanLot=(v:unknown)=>{const m=String(v??"").trim().match(/^(산\s*)?0*(\d+)(?:-0*(\d+))?$/);return m?(m[1]?"산":"")+Number(m[2])+(Number(m[3])?"-"+Number(m[3]):""):"";};
 const cleanDong=(v:unknown)=>String(v??"").normalize("NFKC").replace(/\s/g,"");
+// Only strip the actual legal-dong prefix; never strip phase or building numbers.
+function aliasName(name:unknown,dong:unknown){
+ const n=cleanName(name),d=cleanName(dong),prefixes=[d,d.replace(/동$/,"")].filter(v=>v.length>=2).sort((a,b)=>b.length-a.length);
+ for(const p of prefixes)if(n.startsWith(p)&&n.length-p.length>=2)return n.slice(p.length);
+ return n;
+}
+function sameAlias(a:unknown,b:unknown,dong:unknown){
+ const x=aliasName(a,dong),y=aliasName(b,dong);return !!x&&x===y;
+}
 function matchIdentity(target:any,row:any){
  const name=cleanName(row.aptNm),t=phase(target.name),p=phase(name);
  if(!name||!t.base||!target.dong||cleanDong(row.umdNm)!==target.dong)return null;
@@ -74,6 +83,7 @@ function matchIdentity(target:any,row:any){
  if(!lot||!target.lots.length)return sameYear?"exact_name_year":null;
  return null;
  }
+ if(sameLot&&sameYear&&sameAlias(target.name,row.aptNm,target.dong))return "alias_address";
  if(p.base!==t.base||t.base.length<3)return null;
  if(t.number!==null&&p.number!==t.number)return null;
  if(t.number!==null&&p.kind!==t.kind)return null;
@@ -105,7 +115,7 @@ async function tradeIdentity(d:any){
 }
 
 async function tradeMonth(code:string,month:string,target:any){
- const key="v5:"+code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
+ const key="v6:"+code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
  const region=target.region;
  const candidates=new Map<string,any>();
  const diagnostics:any[]=[];
@@ -134,7 +144,7 @@ async function tradeMonth(code:string,month:string,target:any){
  }catch(e){errors.push(type);console.warn("trade lookup",month,type,e instanceof Error?e.message:"unknown");}
  }));
  console.log("TRADE_MATCH_DIAGNOSTIC "+JSON.stringify({month,target,matched:rows.length,review:candidates.size,diagnostics}));
- const data={month,rows,errors,candidates:[...candidates.values()],matchBasis:"identity_v3"};
+ const data={month,rows,errors,candidates:[...candidates.values()],matchBasis:"identity_v4"};
  if(!errors.length){if(tradeCache.size>=300)tradeCache.delete(tradeCache.keys().next().value!);tradeCache.set(key,{expires:Date.now()+3600000,data});}
  return data;
 }
@@ -306,7 +316,7 @@ Deno.serve(async req=>{
  const region=String(input.region??""),name=String(input.name??"").trim(),dong=cleanDong(input.dong),lotNo=cleanLot(input.lot),year=Number(input.year);
  if(!/^11\d{3}$/.test(region)||!name||name.length>100||!dong||dong.length>50||!lotNo||!Number.isInteger(year))return reply({error:"query"},400);
  const list:any[]=[];let complete=false;
- for(let page=1;page<=12;page++){const r=await publicCall("AptListService4","getSigunguAptList4",{sigunguCode:region,pageNo:String(page),numOfRows:"100"});for(const d of r.records){if(d.kaptCode&&cleanName(d.kaptName)===cleanName(name))list.push(d);}if(r.total>0?page*100>=r.total:r.records.length<100){complete=true;break;}}
+ for(let page=1;page<=12;page++){const r=await publicCall("AptListService4","getSigunguAptList4",{sigunguCode:region,pageNo:String(page),numOfRows:"100"});for(const d of r.records){if(d.kaptCode&&(!d.as3||cleanDong(d.as3)===dong)&&(cleanName(d.kaptName)===cleanName(name)||sameAlias(d.kaptName,name,dong)))list.push(d);}if(r.total>0?page*100>=r.total:r.records.length<100){complete=true;break;}}
  if(!complete||list.length>5||!list.length)return reply({detail:null,complete,reason:!complete?"incomplete":!list.length?"name_not_found":"too_many"});
  const verified:any[]=[];let failed=0;
  for(const entry of list){try{const r=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:String(entry.kaptCode)}),d=r.records.find((v:any)=>String(v.kaptCode)===String(entry.kaptCode));if(!d){failed++;continue;}const identity=await tradeIdentity(d);if(identity.region===region&&identity.dong===dong&&identity.lots.includes(lotNo)&&identity.year===year)verified.push({code:String(d.kaptCode),name:String(d.kaptName),address:String(d.doroJuso||d.kaptAddr||""),households:Number(d.kaptdaCnt)||null,usedDate:String(d.kaptUsedate||"")});}catch{failed++;}}
