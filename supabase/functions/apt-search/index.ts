@@ -146,19 +146,13 @@ Deno.serve(async req=>{
  let home=await geocode(String(apt.doroJuso||""))||await geocode(String(apt.kaptAddr||""));
  if(!home){try{const found=await kakao("search/keyword.json",{query:String(apt.kaptName||"")+" "+String(apt.kaptAddr||"").split(" ").slice(0,3).join(" "),size:"10"});const hit=(found.documents||[]).find((v:any)=>norm(v.place_name)===norm(apt.kaptName)&&String(v.address_name||"").includes(String(apt.kaptAddr||"").split(" ").filter(Boolean)[1]||"___"));if(hit&&Number(hit.x)>=124&&Number(hit.x)<=132&&Number(hit.y)>=33&&Number(hit.y)<=39)home={x:Number(hit.x),y:Number(hit.y)};}catch{console.warn("commute home keyword lookup failed");}}
  if(!home){console.warn("COMMUTE_DIAGNOSTIC home_geocode_failed");return reply({error:"home_address"},422);}
- async function carRoute(from:any,to:any){
- try{const key=Deno.env.get("KAKAO_MOBILITY_REST_API_KEY")||Deno.env.get("KAKAO_REST_API_KEY");if(!key)return null;const u=new URL("https://apis-navi.kakaomobility.com/v1/directions");u.searchParams.set("origin",from.x+","+from.y);u.searchParams.set("destination",to.x+","+to.y);u.searchParams.set("priority","RECOMMEND");u.searchParams.set("summary","false");const data=await jsonFetch(u,{Authorization:"KakaoAK "+key});const route=data.routes?.[0];if(route?.result_code!==0||!route.summary)return null;
- const points:any[]=[];for(const section of route.sections||[])for(const road of section.roads||[]){const v=road.vertexes||[];for(let i=0;i+1<v.length;i+=2)points.push([v[i],v[i+1]]);}
- return {minutes:Math.ceil(route.summary.duration/60),km:route.summary.distance/1000,points:points.length>6000?[]:points};
- }catch{return null;}}
  const parents=await Promise.all((Array.isArray(profiles[0].profile.parents)?profiles[0].profile.parents.slice(0,2):[]).map(async(p:any)=>{
- const work=await geocode(String(p.address||""));const mode=["car","both","transit"].includes(p.mode)?p.mode:"transit";
- const car=work&&mode!=="transit"?await carRoute(home,work):null;
- return {name:String(p.name||"보호자"),workName:String(p.work||"직장"),mode,work,car};
+ const work=await geocode(String(p.address||""));
+ return {name:String(p.name||"보호자"),workName:String(p.work||"직장"),mode:"transit",work};
  }));
- console.log("COMMUTE_DIAGNOSTIC "+JSON.stringify({parentCount:parents.length,workGeocoded:parents.map((p:any)=>!!p.work),carAvailable:parents.map((p:any)=>!!p.car),transitConfigured:!!Deno.env.get("ODSAY_API_KEY")}));
+ console.log("COMMUTE_DIAGNOSTIC "+JSON.stringify({parentCount:parents.length,workGeocoded:parents.map((p:any)=>!!p.work),transitConfigured:!!Deno.env.get("ODSAY_API_KEY")}));
  // URI-restricted ODsay key is delivered only to an authenticated family member, for browser-side use.
- return reply({home,parents,transitKey:parents.some((p:any)=>p.work&&p.mode!=="car")?(Deno.env.get("ODSAY_API_KEY")||""):""});
+ return reply({home,parents,transitKey:parents.some((p:any)=>p.work)?(Deno.env.get("ODSAY_API_KEY")||"").trim():""});
  }
  if(input.action==="search"){
  const query=String(input.query??"").trim();if(query.length<2||query.length>100)return reply({error:"query"},400);
