@@ -182,6 +182,17 @@ async function kakaoTransit(home:{x:number,y:number},work:{x:number,y:number}){
  return normalizeKakaoTransit(data);
 }
 
+async function recommendationParcel(input:any){
+ const p=input.parcel,region=String(p?.region||""),dong=cleanDong(p?.dong),lotNo=cleanLot(p?.lot);
+ const districts:Record<string,string>={"11110":"종로구","11140":"중구","11170":"용산구","11200":"성동구","11215":"광진구","11230":"동대문구","11260":"중랑구","11290":"성북구","11305":"강북구","11320":"도봉구","11350":"노원구","11380":"은평구","11410":"서대문구","11440":"마포구","11470":"양천구","11500":"강서구","11530":"구로구","11545":"금천구","11560":"영등포구","11590":"동작구","11620":"관악구","11650":"서초구","11680":"강남구","11710":"송파구","11740":"강동구"};
+ if(!districts[region]||!dong||!lotNo||dong.length>40)throw Error("parcel_query");
+ const address="서울 "+districts[region]+" "+dong+" "+lotNo;
+ const geo=await kakao("search/address.json",{query:address});
+ const point=geo.documents?.find((v:any)=>{const a=v.address;return a&&String(a.b_code||"").slice(0,5)===region&&cleanDong(a.region_3depth_name)===dong&&cleanLot((a.mountain_yn==="Y"?"산":"")+String(a.main_address_no??"")+(Number(a.sub_address_no)?"-"+a.sub_address_no:""))===lotNo&&Number(v.x)>=124&&Number(v.x)<=132&&Number(v.y)>=33&&Number(v.y)<=39;});
+ if(!point)throw Error("parcel_not_found");
+ return {point,address,region};
+}
+
 Deno.serve(async req=>{
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
  if(req.method!=="POST")return reply({error:"method"},405);
@@ -199,7 +210,7 @@ Deno.serve(async req=>{
 
 
  if(input.action==="neighborhood"){
- const code=String(input.code??""),group=String(input.group??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
+ const code=String(input.code??""),group=String(input.group??"");if(!input.parcel&&!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
  type Spec={id:string;label:string;query?:string;category?:string;radius:number;limit:number;pattern?:RegExp};
  const groups:Record<string,Spec[]>={
  medical:[{id:"pediatrics",label:"소아청소년과",query:"소아청소년과",category:"HP8",radius:2000,limit:3,pattern:/소아청소년과|소아과/},{id:"ent",label:"이비인후과",query:"이비인후과",category:"HP8",radius:2000,limit:2,pattern:/이비인후과/},{id:"emergency",label:"응급실",query:"응급실",category:"HP8",radius:10000,limit:2,pattern:/응급실|응급의료센터|응급센터/},{id:"pharmacy",label:"약국",category:"PM9",radius:1000,limit:2}],
@@ -209,8 +220,10 @@ Deno.serve(async req=>{
  transit:[{id:"subway",label:"지하철역",category:"SW8",radius:2000,limit:2},{id:"bus",label:"버스정류장",query:"버스정류장",radius:500,limit:3,pattern:/버스정류장|버스정류소/}]
  };
  const specs=groups[group];if(!specs)return reply({error:"group"},400);
+ let point:any=null;if(input.parcel){point=(await recommendationParcel(input)).point;}else{
  const detail=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:code});const apt=detail.records.find((v:any)=>String(v.kaptCode)===code);if(!apt)return reply({error:"not_found"},404);
- let point:any=null;for(const address of [...new Set([String(apt.doroJuso||""),String(apt.kaptAddr||"")].filter(Boolean))]){try{const geo=await kakao("search/address.json",{query:address});if(geo.documents?.[0]){point=geo.documents[0];break;}}catch{}}
+ for(const address of [...new Set([String(apt.doroJuso||""),String(apt.kaptAddr||"")].filter(Boolean))]){try{const geo=await kakao("search/address.json",{query:address});if(geo.documents?.[0]){point=geo.documents[0];break;}}catch{}}
+ }
  const x=Number(point?.x),y=Number(point?.y);if(!Number.isFinite(x)||!Number.isFinite(y)||x<124||x>132||y<33||y>39)return reply({error:"home_address"},422);
  const dist=(a:number,b:number)=>{const t=Math.PI/180,h=Math.sin((b-y)*t/2)**2+Math.cos(y*t)*Math.cos(b*t)*Math.sin((a-x)*t/2)**2;return Math.round(6371000*2*Math.asin(Math.sqrt(Math.min(1,h))));};
  const sections=await Promise.all(specs.map(async spec=>{
@@ -251,12 +264,15 @@ Deno.serve(async req=>{
  return reply({distance:Number(props.totalDistance),seconds:Number(props.totalTime),lines});
  }
  if(input.action==="schools"){
- const code=String(input.code??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
+ const code=String(input.code??"");if(!input.parcel&&!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
+ let address="",p:any;if(input.parcel){const loc=await recommendationParcel(input);address=loc.address;p=loc.point;}else{
  const result=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:code});
  const apt=result.records.find((v:any)=>String(v.kaptCode)===code);if(!apt)return reply({error:"not_found"},404);
- const address=String(apt.doroJuso||apt.kaptAddr||"");
+ address=String(apt.doroJuso||apt.kaptAddr||"");
  const geo=await kakao("search/address.json",{query:address});
- const p=geo.documents?.[0],x=Number(p?.x),y=Number(p?.y);
+ p=geo.documents?.[0];
+ }
+ const x=Number(p?.x),y=Number(p?.y);
  if(!Number.isFinite(x)||!Number.isFinite(y)||x<124||x>132||y<33||y>39)return reply({error:"home_address"},422);
  const found=new Map<string,any>();let complete=false;
  for(let page=1;page<=3;page++){
@@ -271,12 +287,14 @@ Deno.serve(async req=>{
  return reply({home:{x,y},address,schools:[...found.values()].sort((a,b)=>a.distance-b.distance),complete,assignment:null});
  }
  if(input.action==="childcare"){
- const code=String(input.code??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
+ const code=String(input.code??"");if(!input.parcel&&!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
+ let point:any,region="";if(input.parcel){const loc=await recommendationParcel(input);point=loc.point;region=loc.region;}else{
  const result=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:code});
  const apt=result.records.find((v:any)=>String(v.kaptCode)===code);if(!apt)return reply({error:"not_found"},404);
  const geo=await kakao("search/address.json",{query:String(apt.doroJuso||apt.kaptAddr||"")});
- const point=geo.documents?.[0];if(!point)return reply({error:"home_address"},422);
- const region=String(point.address?.b_code||apt.bjdCode||"").slice(0,5);if(!/^\d{5}$/.test(region))return reply({error:"region"},422);
+ point=geo.documents?.[0];if(!point)return reply({error:"home_address"},422);
+ region=String(point.address?.b_code||apt.bjdCode||"").slice(0,5);if(!/^\d{5}$/.test(region))return reply({error:"region"},422);
+ }
  const key=Deno.env.get("CHILDCARE_BASIC_API_KEY")?.trim();if(!key)return reply({error:"childcare_config"},503);
  const url=new URL("https://api.childcare.go.kr/mediate/rest/cpmsapi030/cpmsapi030/request");url.searchParams.set("key",key);url.searchParams.set("arcode",region);url.searchParams.set("stcode","");
  const response=await fetch(url,{signal:AbortSignal.timeout(20000),redirect:"error"});if(!response.ok)throw Error("childcare_http_"+response.status);
@@ -290,16 +308,18 @@ Deno.serve(async req=>{
  return reply({home:{x,y},facilities,total:facilities.length,scope:"same_district",radius:1500});
  }
  if(input.action==="commute"){
- const code=String(input.code??"");if(!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
+ const code=String(input.code??"");if(!input.parcel&&!/^[A-Za-z0-9]{3,30}$/.test(code))return reply({error:"query"},400);
  const memberships=await fetch(base+"/rest/v1/family_access?select=family_id",{headers,signal:AbortSignal.timeout(8000)});
  const groups=await memberships.json();if(!memberships.ok||!Array.isArray(groups)||groups.length!==1){console.warn("COMMUTE_DIAGNOSTIC membership_failed",memberships.status);return reply({error:"access"},403);}
  const profileResponse=await fetch(base+"/rest/v1/family_profiles?select=profile&family_id=eq."+encodeURIComponent(groups[0].family_id),{headers,signal:AbortSignal.timeout(8000)});
  const profiles=await profileResponse.json();if(!profileResponse.ok||!profiles[0]?.profile){console.warn("COMMUTE_DIAGNOSTIC profile_failed",profileResponse.status);return reply({error:"profile"},400);}
+ async function geocode(address:string){if(!address.trim())return null;for(const query of [...new Set([address.trim(),address.trim().replace(/\s*\([^)]*\)\s*/g," ").trim()])]){try{const data=await kakao("search/address.json",{query});const p=data.documents?.[0];if(p&&Number(p.x)>=124&&Number(p.x)<=132&&Number(p.y)>=33&&Number(p.y)<=39)return {x:Number(p.x),y:Number(p.y)};}catch(e){console.warn("commute geocode unavailable",e instanceof Error?e.message:"unknown");}}return null;}
+ let home:{x:number,y:number}|null=null;if(input.parcel){const loc=await recommendationParcel(input);home={x:Number(loc.point.x),y:Number(loc.point.y)};}else{
  const detail=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:code});
  const apt=detail.records.find((v:any)=>String(v.kaptCode)===code);if(!apt)return reply({error:"not_found"},404);
- async function geocode(address:string){if(!address.trim())return null;for(const query of [...new Set([address.trim(),address.trim().replace(/\s*\([^)]*\)\s*/g," ").trim()])]){try{const data=await kakao("search/address.json",{query});const p=data.documents?.[0];if(p&&Number(p.x)>=124&&Number(p.x)<=132&&Number(p.y)>=33&&Number(p.y)<=39)return {x:Number(p.x),y:Number(p.y)};}catch(e){console.warn("commute geocode unavailable",e instanceof Error?e.message:"unknown");}}return null;}
- let home=await geocode(String(apt.doroJuso||""))||await geocode(String(apt.kaptAddr||""));
+ home=await geocode(String(apt.doroJuso||""))||await geocode(String(apt.kaptAddr||""));
  if(!home){try{const found=await kakao("search/keyword.json",{query:String(apt.kaptName||"")+" "+String(apt.kaptAddr||"").split(" ").slice(0,3).join(" "),size:"10"});const hit=(found.documents||[]).find((v:any)=>norm(v.place_name)===norm(apt.kaptName)&&String(v.address_name||"").includes(String(apt.kaptAddr||"").split(" ").filter(Boolean)[1]||"___"));if(hit&&Number(hit.x)>=124&&Number(hit.x)<=132&&Number(hit.y)>=33&&Number(hit.y)<=39)home={x:Number(hit.x),y:Number(hit.y)};}catch{console.warn("commute home keyword lookup failed");}}
+ }
  if(!home){console.warn("COMMUTE_DIAGNOSTIC home_geocode_failed");return reply({error:"home_address"},422);}
  const parents=await Promise.all((Array.isArray(profiles[0].profile.parents)?profiles[0].profile.parents.slice(0,2):[]).map(async(p:any)=>{
  const work=await geocode(String(p.address||""));
