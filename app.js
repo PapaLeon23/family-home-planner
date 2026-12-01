@@ -151,45 +151,31 @@ function attachAnalysis(box,d,epoch){
  area.onchange=()=>{tradePage=1;render();};kind.onchange=()=>{tradePage=1;render();};period.onchange=load;reload.onclick=load;load();
 }
 
+
 const transitRouteCache=new Map(),transitPending=new Map();
-function transitFailureLabel(code){if(code==='missing_key')return 'ODsay 인증키 미설정';if(code==='network')return '네트워크 오류 또는 브라우저 요청 차단';if(code==='http_429'||/limit|quota|exceed/i.test(code))return 'API 호출 한도 초과';if(/auth|http_401|http_403/i.test(code))return 'API 인증 또는 등록 URI 확인 필요';return 'ODsay 응답 오류';}
-async function transitRoutes(from,to,key){
- const id=JSON.stringify([session?.user?.id,from.x,from.y,to.x,to.y]);const old=transitRouteCache.get(id);if(old&&Date.now()-old.time<3600000)return old.routes;if(transitPending.has(id))return transitPending.get(id);const task=fetchTransitRoutes(from,to,key).then(routes=>{if(routes.length){if(transitRouteCache.size>=100)transitRouteCache.delete(transitRouteCache.keys().next().value);transitRouteCache.set(id,{time:Date.now(),routes});}return routes;}).finally(()=>transitPending.delete(id));transitPending.set(id,task);return task;
-}
-async function fetchTransitRoutes(from,to,key){
- if(!key)throw Error('missing_key');
- key=String(key).trim();if(/%[0-9a-f]{2}/i.test(key)){try{key=decodeURIComponent(key)}catch{}}
- const u=new URL('https://api.odsay.com/v1/api/searchPubTransPathT');
- for(const [k,v] of Object.entries({SX:from.x,SY:from.y,EX:to.x,EY:to.y,apiKey:key}))u.searchParams.set(k,String(v));
- let res;try{res=await fetch(u,{signal:AbortSignal.timeout(18000),referrerPolicy:'strict-origin-when-cross-origin'});}catch{throw Error('network');}
- let data;try{data=await res.json();}catch{throw Error('http_'+res.status);}
- if(data.error){const e=Array.isArray(data.error)?data.error[0]:data.error;const code=String(e?.code??'unknown').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,30);const message=String(e?.message??e?.msg??'');const kind=/limit|quota|exceed|초과|한도/i.test(message)?'limit_':/auth|인증/i.test(message)?'auth_':'';throw Error('odsay_'+kind+code);}
- if(!res.ok)throw Error('http_'+res.status);
- return (Array.isArray(data.result?.path)?data.result.path:[]).filter(p=>Number.isFinite(Number(p.info?.totalTime))&&Number(p.info.totalTime)>0).sort((a,b)=>Number(a.info.totalTime)-Number(b.info.totalTime)).slice(0,3);
-}
-async function renderCommute(panel,d,epoch){
+function transitFailureLabel(code){if(code==='missing_key')return '카카오 REST API 키 미설정';if(code==='network')return '카카오맵 연결 오류';if(code==='http_429')return '카카오맵 API 호출 한도 초과';if(code==='http_401'||code==='http_403')return '카카오맵 API 인증 또는 이용 권한 확인 필요';if(code==='kakao_STARTNODES_NULL'||code==='kakao_ENDNODES_NULL')return '출발지 또는 도착지의 교통 연결 지점을 찾지 못했습니다';if(code==='kakao_NO_RESULTS')return '카카오맵에서 경로를 찾지 못했습니다';if(code==='kakao_EQUAL_POINTS')return '출발지와 도착지가 동일합니다';if(code==='backend_version')return 'Supabase apt-search 최신 버전 배포 필요';return '카카오맵 경로 조회 오류';}
+async function commuteData(code,force=false){const token=session?.access_token,id=JSON.stringify([token,code]),old=transitRouteCache.get(id);if(!force&&old&&Date.now()-old.time<3600000)return old.data;if(transitPending.has(id))return transitPending.get(id);const task=aptCall({action:'commute',code}).then(data=>{if(data.provider!=='kakao'||!Array.isArray(data.parents))throw Object.assign(Error('backend_version'),{code:'backend_version'});if(session?.access_token===token&&data.parents.length&&data.parents.every(p=>p.work&&p.routes?.length&&!p.errorCode)){if(transitRouteCache.size>=100)transitRouteCache.delete(transitRouteCache.keys().next().value);transitRouteCache.set(id,{time:Date.now(),data});}return data;}).finally(()=>transitPending.delete(id));transitPending.set(id,task);return task;}
+async function renderCommute(panel,d,epoch,force=false){
  panel.replaceChildren(aptText('h3','부부 출퇴근 분석'),aptText('p','등록된 직장 주소를 기준으로 편도 경로를 조회합니다.','muted'));
  const status=aptText('p','직장 위치 및 이동 경로 확인 중…','muted');status.setAttribute('role','status');panel.append(status);
- const retry=aptText('button','다시 조회','secondary');retry.type='button';retry.onclick=()=>renderCommute(panel,d,epoch);
+ const retry=aptText('button','다시 조회','secondary');retry.type='button';retry.onclick=()=>renderCommute(panel,d,epoch,true);
  try{
- const data=await aptCall({action:'commute',code:d.kaptCode,place:activePlace?{x:activePlace.x,y:activePlace.y}:null});if(epoch!==aptEpoch||!panel.isConnected)return;
- const key=data.transitKey;delete data.transitKey;
- const results=await Promise.all(data.parents.map(async p=>{let routes=[];let failed=false,errorCode='';if(p.work){try{routes=await transitRoutes(data.home,p.work,key);}catch(e){failed=true;errorCode=String(e.message||'unknown').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,60);console.warn('ODsay route status',errorCode);}}return {...p,mode:'transit',routes,failed,errorCode};}));
- if(epoch!==aptEpoch||!panel.isConnected)return;
- status.textContent='아파트 → 직장 편도 기준 · 대중교통은 검색 시 제공되는 예상 경로이며 실제 출퇴근 시간대와 다를 수 있습니다.';
+ const data=await commuteData(d.kaptCode,force);if(epoch!==aptEpoch||!panel.isConnected)return;
+ const results=data.parents.map(p=>({...p,routes:Array.isArray(p.routes)?p.routes:[],failed:!!p.errorCode}));
+ status.textContent='출처: 카카오맵 · 아파트 → 직장 편도 예상 경로이며 실제 출퇴근 시간대와 다를 수 있습니다.';
  const grid=document.createElement('div');grid.className='commute-grid';panel.append(grid);
  for(const p of results){const card=document.createElement('div');card.className='tile commute-card';card.append(aptText('h3',p.name+' · '+p.workName));grid.append(card);
  if(!p.work){card.append(aptText('p','직장 주소를 확인해 주세요.','muted'));continue;}
  if(p.mode!=='car'){card.append(aptText('h3','대중교통'));if(!p.routes.length)card.append(aptText('p',p.failed?transitFailureLabel(p.errorCode)+' ('+p.errorCode+')':'검색된 대중교통 경로가 없습니다.','muted'));
- for(const [i,r] of p.routes.entries()){const box=document.createElement('div');box.className='commute-route';const info=r.info;box.append(aptText('strong',(i===0?'최단 시간 · ':'대안 '+i+' · ')+info.totalTime+'분'),aptText('p','환승 '+Math.max(0,Number(info.busTransitCount||0)+Number(info.subwayTransitCount||0)-1)+'회 · 도보 '+((r.subPath||[]).some(v=>v.trafficType===3)?(r.subPath||[]).filter(v=>v.trafficType===3).reduce((sum,v)=>sum+(Number(v.sectionTime)||0),0)+'분':'정보 없음'),'muted'));
- const legs=document.createElement('div');legs.className='commute-legs';for(const sub of r.subPath||[]){const name=sub.trafficType===3?'도보':sub.trafficType===2?(sub.lane||[]).map(v=>v.busNo).filter(Boolean).join(' / '): (sub.lane||[]).map(v=>v.name).filter(Boolean).join(' / ');legs.append(aptText('div',(name||'이동')+' · '+(sub.sectionTime??'?')+'분'+(sub.startName?' · '+sub.startName+' → '+(sub.endName||'') : '')));}box.append(legs);card.append(box);}
+ for(const [i,r] of p.routes.entries()){const box=document.createElement('div');box.className='commute-route';box.append(aptText('strong',(i===0?'최단 시간 · ':'대안 '+i+' · ')+r.minutes+'분'),aptText('p','환승 '+(r.transfers==null?'미확인':r.transfers+'회')+' · 도보 '+(r.walkMinutes==null?'미확인':r.walkMinutes+'분')+(r.fare==null?'':' · '+r.fare.toLocaleString('ko-KR')+'원'),'muted'));
+ const legs=document.createElement('div');legs.className='commute-legs';for(const sub of r.steps||[]){const name=sub.type==='WALKING'?'도보':(sub.vehicles||[]).map(v=>v.name).filter(Boolean).join(' / ')||({BUS:'버스',SUBWAY:'지하철'}[sub.type]||'이동');legs.append(aptText('div',name+' · '+(sub.seconds==null?'시간 미확인':Math.ceil(sub.seconds/60)+'분')+(sub.startName?' · '+sub.startName+' → '+(sub.endName||''):sub.guidance?' · '+sub.guidance:'')));}box.append(legs);card.append(box);}
  }
  
- const link=aptText('a','카카오맵에서 길찾기 ↗');link.href='https://map.kakao.com/link/from/'+encodeURIComponent(d.kaptName)+','+data.home.y+','+data.home.x+'/to/'+encodeURIComponent(p.workName)+','+p.work.y+','+p.work.x;link.target='_blank';link.rel='noopener noreferrer';card.append(link);
+ const link=aptText('a','카카오맵에서 길찾기 ↗');link.href='https://map.kakao.com/link/by/traffic/'+encodeURIComponent(d.kaptName)+','+data.home.y+','+data.home.x+'/'+encodeURIComponent(p.workName)+','+p.work.y+','+p.work.x;link.target='_blank';link.rel='noopener noreferrer';card.append(link);
  }
  const mapEl=document.createElement('div');mapEl.className='apt-map commute-map';const footer=document.createElement('div');footer.className='commute-footer';footer.append(retry,aptText('small','지도는 자택·직장 위치를 표시합니다. 대중교통 이동 경로선은 아직 제공하지 않습니다.','muted'));panel.append(aptText('h3','자택 및 직장 위치'),mapEl,footer);
  try{const maps=await loadKakaoSdk();if(epoch!==aptEpoch||!mapEl.isConnected)return;const center=new maps.LatLng(data.home.y,data.home.x);const map=new maps.Map(mapEl,{center,level:6});const bounds=new maps.LatLngBounds();function marker(point,title){const pos=new maps.LatLng(point.y,point.x);bounds.extend(pos);new maps.Marker({map,position:pos,title});const label=document.createElement('div');label.className='commute-map-label';label.textContent=title;new maps.CustomOverlay({map,position:pos,content:label,yAnchor:2.1});}marker(data.home,d.kaptName);for(const [i,p] of results.entries()){if(!p.work)continue;marker(p.work,p.name+' · '+p.workName);}mapEl._fhpBounds=bounds;map.setBounds(bounds);map.addControl(new maps.ZoomControl(),maps.ControlPosition.RIGHT);}catch{mapEl.replaceChildren(aptText('p','지도를 불러올 수 없습니다.','map-message'));}
- }catch(error){if(epoch===aptEpoch&&panel.isConnected){console.warn('Commute lookup failed',{status:error?.status,code:error?.code});status.textContent=error?.code==='home_address'?'아파트 위치를 확인하지 못했습니다. 단지를 다시 검색해 주세요.':error?.code==='profile'?'저장된 가족 정보를 확인할 수 없습니다. 가족 설정에서 저장해 주세요.':error?.status===401?'로그인 시간이 만료되었습니다. 다시 로그인해 주세요.':'현재 출퇴근 정보를 조회할 수 없습니다. 다시 시도해 주세요.';panel.append(retry);}}
+ }catch(error){if(epoch===aptEpoch&&panel.isConnected){console.warn('Commute lookup failed',{status:error?.status,code:error?.code});status.textContent=error?.code==='backend_version'?'Supabase apt-search 최신 버전을 배포해 주세요.':error?.code==='home_address'?'아파트 위치를 확인하지 못했습니다. 단지를 다시 검색해 주세요.':error?.code==='profile'?'저장된 가족 정보를 확인할 수 없습니다. 가족 설정에서 저장해 주세요.':error?.status===401?'로그인 시간이 만료되었습니다. 다시 로그인해 주세요.':'현재 출퇴근 정보를 조회할 수 없습니다. 다시 시도해 주세요.';panel.append(retry);}}
 }
 
 
@@ -404,7 +390,7 @@ async function compareApartment(f,area,needs,alive){
  const safe=async(label,fn)=>{try{if(!alive())return;await fn();}catch{out.errors.push(label);}};
  const jobs=[
  safe('실거래가',async()=>{const months=comparisonMonths(),rows=[];let partial=false;for(let i=0;i<6;i+=3){if(!alive())return;try{const r=await aptCall({action:'trades',code:f.code,months:months.slice(i,i+3)});for(const m of r.months||[]){if(m.errors?.length)partial=true;else rows.push(...(m.rows||[]));}if((r.months||[]).length!==3)partial=true;}catch{partial=true;}}const same=rows.filter(r=>Math.floor(r.area+.00001)===area).sort((a,b)=>b.date.localeCompare(a.date));out.prices={sale:same.find(r=>r.type==='sale')||null,rent:same.find(r=>r.type==='rent')||null,partial};}),
- safe('출퇴근',async()=>{const r=await aptCall({action:'commute',code:f.code});const key=r.transitKey;delete r.transitKey;out.commute=await Promise.all(r.parents.map(async p=>{if(!p.work||!alive())return null;try{const route=(await transitRoutes(r.home,p.work,key))[0];return route?{minutes:Number(route.info.totalTime),transfers:Math.max(0,Number(route.info.busTransitCount||0)+Number(route.info.subwayTransitCount||0)-1)}:null;}catch{return null;}}));}),
+ safe('출퇴근',async()=>{const r=await commuteData(f.code);if(!alive())return;out.commute=r.parents.map(p=>{const route=p.routes?.[0];return route?{minutes:route.minutes,transfers:route.transfers}:null;});if(r.parents.some(p=>p.errorCode))out.errors.push('출퇴근');}),
  safe('어린이집',async()=>{if(!needs.kids.some(c=>c.eligible)){out.care={notApplicable:true};return;}const r=await aptCall({action:'childcare',code:f.code});const ranked=rankChildcare(r.facilities,needs);out.care={count:ranked.length,extension:ranked.filter(v=>v.extension).length,closest:ranked.length?ranked[0].distance:null};}),
  safe('초등학교',async()=>{const r=await aptCall({action:'schools',code:f.code});const dataset=await loadZoneDataset(),zones=matchSchoolZones(dataset,r.home),normal=zones.filter(z=>z.group===0);if(normal.length!==1||normal[0].ids.length!==1||zones.some(z=>z.boundary)){out.school={name:'배정 확인 필요'};return;}const rec=dataset.schools[normal[0].ids[0]];if(!rec){out.school={name:'배정 확인 필요'};return;}out.school={name:rec[0],joint:zones.some(z=>z.group===1)};if(rec[2]){const to={x:rec[2][0],y:rec[2][1]};out.school.distance=schoolDistance(r.home,to);if(alive())try{const route=await aptCall({action:'school_walk',from:r.home,to});out.school.walk=Math.ceil(route.seconds/60);}catch{}}}),
  ...['medical','shopping','leisure','transit'].map(group=>safe(group,async()=>{const r=await aptCall({action:'neighborhood',code:f.code,group});for(const g of r.sections||[])if(g.status==='ok'&&g.places?.length)out.near[g.id]={name:g.places[0].name,distance:g.places[0].distance};}))
