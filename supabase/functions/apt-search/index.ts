@@ -70,6 +70,9 @@ function aliasName(name:unknown,dong:unknown){
 function sameAlias(a:unknown,b:unknown,dong:unknown){
  const x=aliasName(a,dong),y=aliasName(b,dong);return !!x&&x===y;
 }
+
+function phaseConflict(a:unknown,b:unknown){const x=phase(a),y=phase(b);return x.number!==null&&y.number!==null&&(x.number!==y.number||x.kind!==y.kind);}
+function addressMatch(identity:any,region:string,dong:string,lotNo:string,year:number){return identity.region===region&&identity.dong===dong&&!!lotNo&&identity.lots.includes(lotNo)&&year>=1900&&identity.year===year;}
 function matchIdentity(target:any,row:any){
  const name=cleanName(row.aptNm),t=phase(target.name),p=phase(name);
  if(!name||!t.base||!target.dong||cleanDong(row.umdNm)!==target.dong)return null;
@@ -84,6 +87,7 @@ function matchIdentity(target:any,row:any){
  return null;
  }
  if(sameLot&&sameYear&&sameAlias(target.name,row.aptNm,target.dong))return "alias_address";
+ if(sameLot&&sameYear&&!phaseConflict(target.name,row.aptNm))return "review_address";
  if(p.base!==t.base||t.base.length<3)return null;
  if(t.number!==null&&p.number!==t.number)return null;
  if(t.number!==null&&p.kind!==t.kind)return null;
@@ -115,7 +119,7 @@ async function tradeIdentity(d:any){
 }
 
 async function tradeMonth(code:string,month:string,target:any){
- const key="v6:"+code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
+ const key="v7:"+code+":"+month;const cached=tradeCache.get(key);if(cached&&cached.expires>Date.now())return cached.data;
  const region=target.region;
  const candidates=new Map<string,any>();
  const diagnostics:any[]=[];
@@ -136,7 +140,7 @@ async function tradeMonth(code:string,month:string,target:any){
  const amount=money(type==="sale"?v.dealAmount:v.deposit),monthly=type==="rent"?money(v.monthlyRent):0;
  if(!Number.isFinite(area)||area<=0||!amount||monthly===null||year*100+m!==Number(month)||day<1||day>31)continue;
  const record={matchBasis:basis,reportedName:String(v.aptNm??""),type:type==="sale"?"sale":monthly>0?"monthly":"rent",area,date:String(year)+"-"+String(m).padStart(2,"0")+"-"+String(day).padStart(2,"0"),floor:String(v.floor??""),amount,monthly,registrationDate:type==="sale"&&/^\d{4}[-.]?\d{2}[-.]?\d{2}$/.test(String(v.rgstDate??"").trim())?String(v.rgstDate).trim().replace(/\./g,"-").replace(/^(\d{4})(\d{2})(\d{2})$/,"$1-$2-$3"):"",contractType:String(v.contractType??"").trim()};
- if(basis==="review_phase"){const id=JSON.stringify([record.reportedName,cleanLot(v.jibun),Number(v.buildYear)]);const c=candidates.get(id)||{id,name:record.reportedName,lot:cleanLot(v.jibun),year:Number(v.buildYear),rows:[]};c.rows.push(record);candidates.set(id,c);}else rows.push(record);
+ if(basis==="review_phase"||basis==="review_address"){const id=JSON.stringify([record.reportedName,cleanLot(v.jibun),Number(v.buildYear)]);const c=candidates.get(id)||{id,name:record.reportedName,lot:cleanLot(v.jibun),year:Number(v.buildYear),rows:[]};c.rows.push(record);candidates.set(id,c);}else rows.push(record);
  }
  if(result.total>0?page*1000>=result.total:result.records.length<1000)break;
  if(page===10)throw Error("truncated");
@@ -315,12 +319,22 @@ Deno.serve(async req=>{
  if(input.action==="recommend_match"){
  const region=String(input.region??""),name=String(input.name??"").trim(),dong=cleanDong(input.dong),lotNo=cleanLot(input.lot),year=Number(input.year);
  if(!/^11\d{3}$/.test(region)||!name||name.length>100||!dong||dong.length>50||!lotNo||!Number.isInteger(year))return reply({error:"query"},400);
- const list:any[]=[];let complete=false;
- for(let page=1;page<=12;page++){const r=await publicCall("AptListService4","getSigunguAptList4",{sigunguCode:region,pageNo:String(page),numOfRows:"100"});for(const d of r.records){if(d.kaptCode&&(!d.as3||cleanDong(d.as3)===dong)&&(cleanName(d.kaptName)===cleanName(name)||sameAlias(d.kaptName,name,dong)))list.push(d);}if(r.total>0?page*100>=r.total:r.records.length<100){complete=true;break;}}
- if(!complete||list.length>5||!list.length)return reply({detail:null,complete,reason:!complete?"incomplete":!list.length?"name_not_found":"too_many"});
- const verified:any[]=[];let failed=0;
- for(const entry of list){try{const r=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:String(entry.kaptCode)}),d=r.records.find((v:any)=>String(v.kaptCode)===String(entry.kaptCode));if(!d){failed++;continue;}const identity=await tradeIdentity(d);if(identity.region===region&&identity.dong===dong&&identity.lots.includes(lotNo)&&identity.year===year)verified.push({code:String(d.kaptCode),name:String(d.kaptName),address:String(d.doroJuso||d.kaptAddr||""),households:Number(d.kaptdaCnt)||null,usedDate:String(d.kaptUsedate||"")});}catch{failed++;}}
- return reply({detail:verified.length===1&&failed===0?verified[0]:null,complete,reason:failed?"identity_unavailable":verified.length>1?"ambiguous":verified.length===0?"identity_mismatch":null});
+ const list=new Map<string,any>();let complete=false;
+ for(let page=1;page<=12;page++){const r=await publicCall("AptListService4","getSigunguAptList4",{sigunguCode:region,pageNo:String(page),numOfRows:"100"});for(const d of r.records){if(d.kaptCode&&(!d.as3||cleanDong(d.as3)===dong))list.set(String(d.kaptCode),d);}if(r.total>0?page*100>=r.total:r.records.length<100){complete=true;break;}}
+ if(!complete)return reply({detail:null,complete,reason:"incomplete"});
+ if(!list.size)return reply({detail:null,complete,reason:"address_not_found"});
+ // Search every registered complex in the legal dong, regardless of its name.
+ // Bound workload; never assert uniqueness from a truncated list.
+ if(list.size>150)return reply({detail:null,complete:false,reason:"address_scope_limit"});
+ const entries=[...list.values()],verified:any[]=[];let failed=0;
+ for(let i=0;i<entries.length;i+=5){await Promise.all(entries.slice(i,i+5).map(async entry=>{try{
+ const r=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:String(entry.kaptCode)}),d=r.records.find((v:any)=>String(v.kaptCode)===String(entry.kaptCode));if(!d){failed++;return;}
+ const officialYear=Number(String(d.kaptUsedate??"").slice(0,4));if(officialYear>=1900&&officialYear!==year)return;
+ const identity=await tradeIdentity(d);if(addressMatch(identity,region,dong,lotNo,year))verified.push({code:String(d.kaptCode),name:String(d.kaptName),address:String(d.doroJuso||d.kaptAddr||""),households:Number(d.kaptdaCnt)||null,usedDate:String(d.kaptUsedate||"")});
+ }catch{failed++;}}));}
+ const compatible=verified.filter(v=>!phaseConflict(v.name,name));
+ const detail=failed===0&&verified.length===1&&compatible.length===1?compatible[0]:null;
+ return reply({detail,complete:failed===0,reason:failed?"identity_unavailable":verified.length>1?"ambiguous":!detail?"identity_mismatch":null,matchBasis:detail?"verified_address":null});
  }
  if(input.action==="search"){
  const query=String(input.query??"").trim();if(query.length<2||query.length>100)return reply({error:"query"},400);
