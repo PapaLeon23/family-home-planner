@@ -564,18 +564,18 @@ async function openRecommendPage(){const mount=$('#recommendMount'),run=++recomm
  const note=(v,stage,reasons,f=null,r=null,uncertain=false,extra={})=>diagnostics.set(v.id,{v,stage,reasons,f,r,uncertain,...extra});
  const provisional=v=>({provisional:true,name:v.name,address:v.dong+' '+v.lot,usedDate:String(v.year),households:null,trade:v,targetArea:opts.area});
  const order=(a,b)=>(b.score??-1)-(a.score??-1)||b.coverage-a.coverage;
- for(const [i,v] of candidates.entries()){if(!alive())return;msg.textContent='출퇴근 우선 평가 '+(i+1)+' / '+candidates.length+' · '+v.name+' (상세 '+detailed+'개 완료)';
- let f=provisional(v),commute=null,routeError=false;const prices={sale:v,rent:null,partial:false,discovery:true};
+ for(const [i,v] of candidates.entries()){if(!alive())return;msg.textContent='기본 조건 확인 '+(i+1)+' / '+candidates.length+' · '+v.name+' (상세 '+detailed+'개 완료)';
+ let f=provisional(v),commute=null,routeError=false;const prices={sale:v,rent:null,partial:false,discovery:true},missing=[],over=[];
+ let registryReason='';try{const res=await aptCall({action:'recommend_match',region:v.region,name:v.name,dong:v.dong,lot:v.lot,year:v.year});if(res.detail){matched++;f={...res.detail,targetArea:opts.area,trade:v};if(seenCodes.has(f.code))continue;seenCodes.add(f.code);}else{matchFailures++;registryReason='공식 단지 정보 미확인 · 주소 기준 평가';}}catch{matchFailures++;registryReason='공식 단지 정보 조회 실패 · 주소 기준 평가';}
+ if(!alive())return;if(opts.size>0&&Number.isFinite(f.households)&&f.households>0&&f.households<opts.size){sizeExcluded++;note(v,3,['세대수 '+f.households+'세대 / 최소 '+opts.size+'세대'],f,{f,prices,commute:null},false);continue;}
+ if(registryReason)missing.push(registryReason);if(opts.size>0&&!(f.households>0))missing.push('최소 세대수 '+opts.size+'세대 충족 여부 미확인');
+ msg.textContent='출퇴근 평가 '+(i+1)+' / '+candidates.length+' · '+f.name;
  const parcel={region:v.region,dong:v.dong,lot:v.lot},parcelKey=JSON.stringify(parcel);
  try{let data=parcelCommutes.get(parcelKey);if(!data){data=await aptCall({action:'commute',parcel});if(data.parents?.length===2&&data.parents.every(p=>p.routes?.length&&!p.errorCode))parcelCommutes.set(parcelKey,data);}commute=(data.parents||[]).map(p=>{const route=p.routes?.[0];return route&&Number.isFinite(route.minutes)?{minutes:route.minutes,transfers:route.transfers}:null;});routeError=data.parents?.some(p=>p.errorCode)||false;}catch{routeError=true;}
- if(!alive())return;const pre={f,prices,commute,errors:routeError?['출퇴근']:[],near:{},care:null,school:null},over=[],missing=[];
- for(const [j,label] of ['아빠','엄마'].entries()){const limit=[opts.dad,opts.mom][j],route=commute?.[j];if(!route)missing.push(label+' 출퇴근 경로 미확인 / 최대 '+limit+'분');else if(route.minutes>limit)over.push(label+' 출퇴근 '+route.minutes+'분 / 최대 '+limit+'분 (+'+(route.minutes-limit)+'분)');}
+ if(!alive())return;const pre={f,prices,commute,errors:routeError?['출퇴근']:[],near:{},care:null,school:null};let routeMissing=false;
+ for(const [j,label] of ['아빠','엄마'].entries()){const limit=[opts.dad,opts.mom][j],route=commute?.[j];if(!route){routeMissing=true;missing.push(label+' 출퇴근 경로 미확인 / 최대 '+limit+'분');}else if(route.minutes>limit)over.push(label+' 출퇴근 '+route.minutes+'분 / 최대 '+limit+'분 (+'+(route.minutes-limit)+'분)');}
  if(over.length){commuteExcluded++;note(v,3,over,f,pre,false);continue;}
- // Registry is enrichment only. It must never exclude a candidate merely because the names do not match.
- if(missing.length){commuteUnknown++;note(v,3,[...missing,'출퇴근 확인 후 상세 평가 필요'],f,pre,true);continue;}
- let registryReason='';try{const res=await aptCall({action:'recommend_match',region:v.region,name:v.name,dong:v.dong,lot:v.lot,year:v.year});if(res.detail){matched++;f={...res.detail,targetArea:opts.area,trade:v};if(seenCodes.has(f.code))continue;seenCodes.add(f.code);}else{matchFailures++;registryReason='공식 단지 정보 미확인 · 주소 기준 평가';}}catch{matchFailures++;registryReason='공식 단지 정보 조회 실패 · 주소 기준 평가';}
- if(!alive())return;if(opts.size>0&&Number.isFinite(f.households)&&f.households>0&&f.households<opts.size){sizeExcluded++;note(v,3,['세대수 '+f.households+'세대 / 최소 '+opts.size+'세대'],f,{...pre,f},false);continue;}
- if(registryReason)missing.push(registryReason);if(opts.size>0&&!(f.households>0))missing.push('최소 세대수 '+opts.size+'세대 충족 여부 미확인');
+ if(routeMissing){commuteUnknown++;note(v,3,[...missing,'출퇴근 확인 후 상세 평가 필요'],f,pre,true);continue;}
  msg.textContent='상세 평가 '+(i+1)+' / '+candidates.length+' · '+f.name;const r=await compareApartment(f,opts.area,profileNeeds(p),alive,pre);if(!alive())return;detailed++;const entry={r,...recommendationScore(r,common,opts),missing};if(missing.length)unknown.push(entry);else ranked.push(entry);
  }
  if(!alive())return;ranked.sort(order);unknown.sort(order);results.append(aptText('p','필수 가격·연도 조건 충족 '+candidates.length+'개 · 출퇴근 초과 '+commuteExcluded+'개 · 출퇴근 미확인 '+commuteUnknown+'개 · 세대수 미충족 '+sizeExcluded+'개 · 상세 평가 '+detailed+'개 · 공식 매칭 '+matched+'개 · 공식 정보 미확인 '+matchFailures+'개. '+(partial?'일부 거래 원천 조회가 불완전합니다. ':'')+'조회된 거래 후보 전체를 대상으로 평가했으며, 최종 추천은 최대 10개입니다.','muted'));
