@@ -153,6 +153,21 @@ Deno.serve(async req=>{
  const x=Number(point?.x),y=Number(point?.y);if(!Number.isFinite(x)||!Number.isFinite(y)||x<124||x>132||y<33||y>39)return reply({error:"home_address"},422);
  const dist=(a:number,b:number)=>{const t=Math.PI/180,h=Math.sin((b-y)*t/2)**2+Math.cos(y*t)*Math.cos(b*t)*Math.sin((a-x)*t/2)**2;return Math.round(6371000*2*Math.asin(Math.sqrt(Math.min(1,h))));};
  const sections=await Promise.all(specs.map(async spec=>{
+ if(spec.id==="bus"){
+ const found=new Map<string,any>();
+ try{
+ let complete=false;for(let page=1;page<=5;page++){
+ const r=await publicCall("BusSttnInfoInqireService","getCrdntPrxmtSttnList",{gpsLati:String(y),gpsLong:String(x),pageNo:String(page),numOfRows:"100",_type:"json"});
+ for(const v of r.records){const sx=Number(v.gpslong),sy=Number(v.gpslati),name=String(v.nodenm??"").trim(),node=String(v.nodeid??"").trim();if(!name||!node||!Number.isFinite(sx)||!Number.isFinite(sy)||sx<124||sx>132||sy<33||sy>39)continue;const distance=dist(sx,sy);if(distance>spec.radius)continue;found.set("tago:"+node,{id:"tago:"+node,name,category:"버스정류소",address:"정류소 ID "+node,phone:"",x:sx,y:sy,distance});}
+ if(r.total>0?page*100>=r.total:r.records.length<100){complete=true;break;}
+ }
+ if(!complete)throw Error("truncated");
+ return {id:spec.id,label:spec.label,radius:spec.radius,places:[...found.values()].sort((a,b)=>a.distance-b.distance).slice(0,spec.limit),status:"ok",source:"TAGO"};
+ }catch(e){console.warn("bus TAGO unavailable",e instanceof Error?e.message:"unknown");}
+ // Keyword search is a fallback only; an empty result is not evidence of absence.
+ const queries=["버스정류장","버스정류소","버스승강장"];await Promise.all(queries.map(async query=>{try{const data=await kakao("search/keyword.json",{query,x:String(x),y:String(y),radius:String(spec.radius),sort:"distance",size:"15"});for(const p of data.documents||[]){const name=String(p.place_name||""),category=String(p.category_name||""),sx=Number(p.x),sy=Number(p.y);if(!name||!/버스.*(?:정류장|정류소|승강장)/.test(name+" "+category)||!Number.isFinite(sx)||!Number.isFinite(sy))continue;const distance=dist(sx,sy);if(distance>spec.radius)continue;const id=String(p.id||name+" "+sx+" "+sy);found.set(id,{id,name,category,address:String(p.road_address_name||p.address_name||""),phone:"",x:sx,y:sy,distance});}}catch{}}));
+ return {id:spec.id,label:spec.label,radius:spec.radius,places:[...found.values()].sort((a,b)=>a.distance-b.distance).slice(0,spec.limit),status:"partial",source:"Kakao fallback"};
+ }
  try{const params:Record<string,string>={x:String(x),y:String(y),radius:String(spec.radius),sort:"distance",size:"15"};if(spec.category)params.category_group_code=spec.category;if(spec.query)params.query=spec.query;
  const data=await kakao(spec.query?"search/keyword.json":"search/category.json",params);if(!Array.isArray(data.documents))throw Error("invalid_response");
  const found=new Map<string,any>();
