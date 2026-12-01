@@ -19,7 +19,7 @@ const $=s=>document.querySelector(s);
 let session=null;
 async function request(path,options={}){const response=await fetch(BASE+path,{...options,headers:{apikey:KEY,'Content-Type':'application/json',...(options.headers||{})}});let data;try{data=await response.json()}catch{data=null}return {ok:response.ok,status:response.status,data};}
 $('#login').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;try{const r=await request('/auth/v1/token?grant_type=password',{method:'POST',body:JSON.stringify({email:$('#email').value,password:$('#password').value})});if(!r.ok||!r.data?.access_token){$('#authStatus').textContent='로그인 실패: 이메일, 비밀번호 또는 계정 활성화 상태를 확인하세요.';return}session=r.data;$('#authStatus').textContent='로그인 성공';$('#login').hidden=true;$('#logout').hidden=false;$('#loginScreen').hidden=true;$('#appScreen').hidden=false;showPage('home')}catch{$('#authStatus').textContent='네트워크 오류'}finally{$('#password').value='';b.disabled=false}};
-$('#logout').onclick=async()=>{try{if(session)await request('/auth/v1/logout',{method:'POST',headers:{Authorization:'Bearer '+session.access_token}})}finally{session=null;$('#appScreen').hidden=true;$('#loginScreen').hidden=false;$('#login').hidden=false;$('#logout').hidden=true;$('#authStatus').textContent='로그아웃되었습니다.'}};
+$('#logout').onclick=async()=>{try{if(session)await request('/auth/v1/logout',{method:'POST',headers:{Authorization:'Bearer '+session.access_token}})}finally{session=null;transitRouteCache.clear();transitPending.clear();$('#appScreen').hidden=true;$('#loginScreen').hidden=false;$('#login').hidden=false;$('#logout').hidden=true;$('#authStatus').textContent='로그아웃되었습니다.'}};
 
 const family=document.createElement('section');family.hidden=true;family.innerHTML='<h2>우리 가족 프로필</h2><p>한 번 등록하면 두 계정에서 공유합니다. 저장된 정보는 로그인한 가족만 조회할 수 있습니다.</p><pre id="familyStatus" role="status">설정 확인 필요</pre><form id="familyForm" hidden novalidate><div class="grid" id="parentFields"></div><h3>자녀 정보</h3><div id="childrenFields"></div><p><button type="button" id="addChild">자녀 추가</button></p><div class="grid"><div><label for="moveDate">이사 예정일</label><input id="moveDate" type="date"></div><div><label for="careEnd">필요 돌봄 종료시간</label><input id="careEnd" type="text" inputmode="numeric" maxlength="5" placeholder="19:00" aria-describedby="careEndHint" value="19:00"><small id="careEndHint">24시간제 · 숫자를 직접 입력하세요 (예: 1900)</small></div></div><p><button type="submit">가족 정보 저장</button> <button type="button" id="reloadFamily">다시 불러오기</button></p><p id="saveStatus" role="status" aria-live="polite" style="font-weight:600;min-height:24px"></p></form>';$('#familyMount').append(family);
 let familyId=null,profileVersion=null,profileEpoch=0,savedProfile={},favoriteEpoch=0;
@@ -151,14 +151,19 @@ function attachAnalysis(box,d,epoch){
  area.onchange=()=>{tradePage=1;render();};kind.onchange=()=>{tradePage=1;render();};period.onchange=load;reload.onclick=load;load();
 }
 
+const transitRouteCache=new Map(),transitPending=new Map();
+function transitFailureLabel(code){if(code==='missing_key')return 'ODsay 인증키 미설정';if(code==='network')return '네트워크 오류 또는 브라우저 요청 차단';if(code==='http_429'||/limit|quota|exceed/i.test(code))return 'API 호출 한도 초과';if(/auth|http_401|http_403/i.test(code))return 'API 인증 또는 등록 URI 확인 필요';return 'ODsay 응답 오류';}
 async function transitRoutes(from,to,key){
+ const id=JSON.stringify([session?.user?.id,from.x,from.y,to.x,to.y]);const old=transitRouteCache.get(id);if(old&&Date.now()-old.time<3600000)return old.routes;if(transitPending.has(id))return transitPending.get(id);const task=fetchTransitRoutes(from,to,key).then(routes=>{if(routes.length){if(transitRouteCache.size>=100)transitRouteCache.delete(transitRouteCache.keys().next().value);transitRouteCache.set(id,{time:Date.now(),routes});}return routes;}).finally(()=>transitPending.delete(id));transitPending.set(id,task);return task;
+}
+async function fetchTransitRoutes(from,to,key){
  if(!key)throw Error('missing_key');
  key=String(key).trim();if(/%[0-9a-f]{2}/i.test(key)){try{key=decodeURIComponent(key)}catch{}}
  const u=new URL('https://api.odsay.com/v1/api/searchPubTransPathT');
  for(const [k,v] of Object.entries({SX:from.x,SY:from.y,EX:to.x,EY:to.y,apiKey:key}))u.searchParams.set(k,String(v));
  let res;try{res=await fetch(u,{signal:AbortSignal.timeout(18000),referrerPolicy:'strict-origin-when-cross-origin'});}catch{throw Error('network');}
  let data;try{data=await res.json();}catch{throw Error('http_'+res.status);}
- if(data.error){const e=Array.isArray(data.error)?data.error[0]:data.error;const code=String(e?.code??'unknown').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,30);throw Error('odsay_'+code);}
+ if(data.error){const e=Array.isArray(data.error)?data.error[0]:data.error;const code=String(e?.code??'unknown').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,30);const message=String(e?.message??e?.msg??'');const kind=/limit|quota|exceed|초과|한도/i.test(message)?'limit_':/auth|인증/i.test(message)?'auth_':'';throw Error('odsay_'+kind+code);}
  if(!res.ok)throw Error('http_'+res.status);
  return (Array.isArray(data.result?.path)?data.result.path:[]).filter(p=>Number.isFinite(Number(p.info?.totalTime))&&Number(p.info.totalTime)>0).sort((a,b)=>Number(a.info.totalTime)-Number(b.info.totalTime)).slice(0,3);
 }
@@ -169,13 +174,13 @@ async function renderCommute(panel,d,epoch){
  try{
  const data=await aptCall({action:'commute',code:d.kaptCode,place:activePlace?{x:activePlace.x,y:activePlace.y}:null});if(epoch!==aptEpoch||!panel.isConnected)return;
  const key=data.transitKey;delete data.transitKey;
- const results=await Promise.all(data.parents.map(async p=>{let routes=[];let failed=false;if(p.work){try{routes=await transitRoutes(data.home,p.work,key);}catch(e){failed=true;console.warn('ODsay route status',e.message);}}return {...p,mode:'transit',routes,failed};}));
+ const results=await Promise.all(data.parents.map(async p=>{let routes=[];let failed=false,errorCode='';if(p.work){try{routes=await transitRoutes(data.home,p.work,key);}catch(e){failed=true;errorCode=String(e.message||'unknown').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,60);console.warn('ODsay route status',errorCode);}}return {...p,mode:'transit',routes,failed,errorCode};}));
  if(epoch!==aptEpoch||!panel.isConnected)return;
  status.textContent='아파트 → 직장 편도 기준 · 대중교통은 검색 시 제공되는 예상 경로이며 실제 출퇴근 시간대와 다를 수 있습니다.';
  const grid=document.createElement('div');grid.className='commute-grid';panel.append(grid);
  for(const p of results){const card=document.createElement('div');card.className='tile commute-card';card.append(aptText('h3',p.name+' · '+p.workName));grid.append(card);
  if(!p.work){card.append(aptText('p','직장 주소를 확인해 주세요.','muted'));continue;}
- if(p.mode!=='car'){card.append(aptText('h3','대중교통'));if(!p.routes.length)card.append(aptText('p',p.failed?'현재 대중교통 경로를 조회할 수 없습니다.':'검색된 대중교통 경로가 없습니다.','muted'));
+ if(p.mode!=='car'){card.append(aptText('h3','대중교통'));if(!p.routes.length)card.append(aptText('p',p.failed?transitFailureLabel(p.errorCode)+' ('+p.errorCode+')':'검색된 대중교통 경로가 없습니다.','muted'));
  for(const [i,r] of p.routes.entries()){const box=document.createElement('div');box.className='commute-route';const info=r.info;box.append(aptText('strong',(i===0?'최단 시간 · ':'대안 '+i+' · ')+info.totalTime+'분'),aptText('p','환승 '+Math.max(0,Number(info.busTransitCount||0)+Number(info.subwayTransitCount||0)-1)+'회 · 도보 '+((r.subPath||[]).some(v=>v.trafficType===3)?(r.subPath||[]).filter(v=>v.trafficType===3).reduce((sum,v)=>sum+(Number(v.sectionTime)||0),0)+'분':'정보 없음'),'muted'));
  const legs=document.createElement('div');legs.className='commute-legs';for(const sub of r.subPath||[]){const name=sub.trafficType===3?'도보':sub.trafficType===2?(sub.lane||[]).map(v=>v.busNo).filter(Boolean).join(' / '): (sub.lane||[]).map(v=>v.name).filter(Boolean).join(' / ');legs.append(aptText('div',(name||'이동')+' · '+(sub.sectionTime??'?')+'분'+(sub.startName?' · '+sub.startName+' → '+(sub.endName||'') : '')));}box.append(legs);card.append(box);}
  }
