@@ -121,6 +121,30 @@ async function kakao(path:string,params:Record<string,string>){
  const u=new URL("https://dapi.kakao.com/v2/local/"+path);for(const [k,v] of Object.entries(params))u.searchParams.set(k,v);
  return jsonFetch(u,{Authorization:"KakaoAK "+key});
 }
+
+function normalizeKakaoTransit(data:any){
+ if(data?.status!=="OK")throw Error("kakao_"+String(data?.status||"INVALID_RESPONSE").replace(/[^A-Za-z0-9_]/g,"").slice(0,40));
+ if(!Array.isArray(data.routes))throw Error("kakao_INVALID_RESPONSE");
+ const numeric=(v:any)=>v!=null&&v!==""&&Number.isFinite(Number(v))&&Number(v)>=0?Number(v):null;
+ return data.routes.flatMap((r:any)=>{
+ const p=r.properties||{},seconds=numeric(p.totalTime);if(seconds===null||seconds<=0)return [];
+ const steps=(Array.isArray(r.steps)?r.steps:[]).map((step:any)=>{
+ const q=step.properties||{},type=String(q.type||""),time=numeric(q.time),stops=Array.isArray(q.stops)?q.stops:[],vehicles=Array.isArray(q.vehicles)?q.vehicles:[],points=(Array.isArray(step.path?.points)?step.path.points:[]).filter((v:any)=>Array.isArray(v)&&v.length>=2&&Number.isFinite(v[0])&&Number.isFinite(v[1]));
+ return {type,seconds:time,guidance:String(q.guidance||""),vehicles:vehicles.map((v:any)=>({name:String(v.name||""),type:String(v.type||"")})),startName:String(stops[0]?.name||""),endName:String(stops.at(-1)?.name||""),points};
+ });
+ const walking=steps.filter((v:any)=>v.type==="WALKING");const walkSeconds=walking.length&&walking.every((v:any)=>v.seconds!==null)?walking.reduce((sum:number,v:any)=>sum+v.seconds,0):null;
+ return [{seconds,minutes:Math.ceil(seconds/60),transfers:numeric(p.transfers),walkMinutes:walkSeconds===null?null:Math.ceil(walkSeconds/60),fare:numeric(p.fare?.value),distance:numeric(p.totalDistance),type:String(p.type||""),steps}];
+ }).sort((a:any,b:any)=>a.seconds-b.seconds).slice(0,3);
+}
+async function kakaoTransit(home:{x:number,y:number},work:{x:number,y:number}){
+ const key=Deno.env.get("KAKAO_REST_API_KEY")?.trim();if(!key)throw Error("missing_key");
+ const url=new URL("https://dapi.kakao.com/v2/routing/publictraffic");for(const [k,v] of Object.entries({start_x:home.x,start_y:home.y,end_x:work.x,end_y:work.y,input_coord:"WGS84",output_coord:"WGS84"}))url.searchParams.set(k,String(v));
+ let res:Response;try{res=await fetch(url,{headers:{Authorization:"KakaoAK "+key},signal:AbortSignal.timeout(18000),redirect:"error"});}catch{throw Error("network");}
+ if(!res.ok)throw Error("http_"+res.status);
+ let data:any;try{data=await res.json();}catch{throw Error("kakao_INVALID_RESPONSE");}
+ return normalizeKakaoTransit(data);
+}
+
 Deno.serve(async req=>{
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
  if(req.method!=="POST")return reply({error:"method"},405);
@@ -242,11 +266,10 @@ Deno.serve(async req=>{
  if(!home){console.warn("COMMUTE_DIAGNOSTIC home_geocode_failed");return reply({error:"home_address"},422);}
  const parents=await Promise.all((Array.isArray(profiles[0].profile.parents)?profiles[0].profile.parents.slice(0,2):[]).map(async(p:any)=>{
  const work=await geocode(String(p.address||""));
- return {name:String(p.name||"보호자"),workName:String(p.work||"직장"),mode:"transit",work};
+ let routes:any[]=[],errorCode="";if(work){try{routes=await kakaoTransit(home!,work);}catch(e){errorCode=String(e instanceof Error?e.message:"unknown").replace(/[^A-Za-z0-9_-]/g,"").slice(0,60);console.warn("KAKAO_TRANSIT",errorCode);}}
+ return {name:String(p.name||"보호자"),workName:String(p.work||"직장"),mode:"transit",work,routes,errorCode};
  }));
- console.log("COMMUTE_DIAGNOSTIC "+JSON.stringify({parentCount:parents.length,workGeocoded:parents.map((p:any)=>!!p.work),transitConfigured:!!Deno.env.get("ODSAY_API_KEY")}));
- // URI-restricted ODsay key is delivered only to an authenticated family member, for browser-side use.
- return reply({home,parents,transitKey:parents.some((p:any)=>p.work)?(Deno.env.get("ODSAY_API_KEY")||"").trim():""});
+ return reply({home,parents,provider:"kakao"});
  }
  if(input.action==="recommend_discover"){
  const region=String(input.region??""),months=Array.isArray(input.months)?[...new Set(input.months.map(String))]:[],area=Number(input.area),max=Number(input.max);
