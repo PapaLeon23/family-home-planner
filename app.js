@@ -193,17 +193,53 @@ async function renderSchools(panel,d,epoch){
  panel.replaceChildren(aptText('h3','초등학교 및 통학구역'));
  const status=aptText('p','주변 초등학교를 조회하고 있습니다…','muted');panel.append(status);
  const official=document.createElement('div');official.className='tile school-assignment';
- official.append(aptText('strong','실제 배정 초등학교 · 확인 필요'),aptText('p','거리만으로 배정 학교를 확정할 수 없습니다. 공식 학구도에서 아래 주소를 검색하세요.','muted'));
+ official.append(aptText('p','공식 학구도에서 배정 조건을 최종 확인할 수 있습니다.','muted'));
  const address=String(d.doroJuso||d.kaptAddr||'');official.append(aptText('p',address));
  const copy=aptText('button','주소 복사','secondary');copy.type='button';copy.onclick=async()=>{try{await navigator.clipboard.writeText(address);copy.textContent='복사 완료';}catch{copy.textContent='주소를 직접 복사해 주세요';}};
  const link=aptText('a','공식 학구도 확인 ↗');link.href='https://schoolzone.emac.kr/gis/gis.do';link.target='_blank';link.rel='noopener noreferrer';official.append(copy,link);panel.append(official);
  const kids=Array.from($('#childrenFields').children).map(el=>({name:el.querySelector('.child-name').value,birth:el.querySelector('.child-birth').value})).filter(c=>/^\d{4}-\d{2}-\d{2}$/.test(c.birth));
  if(kids.length){const box=document.createElement('div');box.className='school-kids';for(const c of kids)box.append(aptText('span',c.name+' · '+(Number(c.birth.slice(0,4))+7)+'년 3월 입학 예정'));panel.append(box);}
  try{const r=await aptCall({action:'schools',code:d.kaptCode});if(epoch!==aptEpoch||!panel.isConnected)return;
+ renderAssignedSchools(official,r.home,d,epoch);
  status.textContent='반경 2km 내 검색된 초등학교 '+r.schools.length+'곳 · 직선거리 기준'+(r.complete?'':' · 일부 검색 결과');
  const list=document.createElement('div');list.className='school-list';for(const school of r.schools){const card=document.createElement('div');card.className='tile school-item';const detail=document.createElement('div');detail.append(aptText('strong',school.name),aptText('small',school.address));const distance=aptText('strong',school.distance.toLocaleString('ko-KR')+'m','school-distance');const a=aptText('a','지도 보기 ↗');a.href='https://map.kakao.com/link/map/'+encodeURIComponent(school.name)+','+school.y+','+school.x;a.target='_blank';a.rel='noopener noreferrer';card.append(detail,distance,a);list.append(card);}panel.append(list);
  if(!r.schools.length){panel.append(aptText('p','검색된 주변 초등학교가 없습니다. 공식 학구도에서 확인하세요.','muted'));return;}
  const mapEl=document.createElement('div');mapEl.className='apt-map';panel.append(mapEl,aptText('small','출처: 카카오 장소 검색 · 실제 도보 경로 및 배정 학교가 아닙니다. 입학연도의 통학구역은 변경될 수 있습니다.','muted'));
  try{const maps=await loadKakaoSdk();if(epoch!==aptEpoch||!mapEl.isConnected)return;const center=new maps.LatLng(r.home.y,r.home.x),map=new maps.Map(mapEl,{center,level:5});const bounds=new maps.LatLngBounds();bounds.extend(center);new maps.Marker({map,position:center,title:d.kaptName});for(const f of r.schools){const pos=new maps.LatLng(f.y,f.x);bounds.extend(pos);const marker=new maps.Marker({map,position:pos,title:f.name});const label=document.createElement('div');label.className='commute-map-label';label.textContent=f.name;const win=new maps.InfoWindow({content:label});maps.event.addListener(marker,'click',()=>win.open(map,marker));}map.setBounds(bounds);map.addControl(new maps.ZoomControl(),maps.ControlPosition.RIGHT);}catch{mapEl.replaceChildren(aptText('p','지도를 불러올 수 없습니다.','map-message'));}
  }catch{if(epoch===aptEpoch&&panel.isConnected){status.textContent='주변 학교를 조회할 수 없습니다. 공식 학구도에서 확인할 수 있습니다.';const retry=aptText('button','학교 다시 조회','secondary');retry.type='button';retry.onclick=()=>renderSchools(panel,d,epoch);panel.append(retry);}}
+}
+
+let zoneDatasetPromise=null;
+function loadZoneDataset(){
+ if(!zoneDatasetPromise)zoneDatasetPromise=(async()=>{const res=await fetch('./schoolzones-20260920.json.gz',{signal:AbortSignal.timeout(60000)});if(!res.ok)throw Error('dataset_missing');const bytes=new Uint8Array(await res.arrayBuffer());const raw=bytes[0]===31&&bytes[1]===139?await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text():new TextDecoder().decode(bytes);const data=JSON.parse(raw);if(data.version!==2||!Array.isArray(data.zones)||!data.schools)throw Error('dataset_format');return data;})().catch(e=>{zoneDatasetPromise=null;throw e;});
+ return zoneDatasetPromise;
+}
+function decodeZoneRing(flat){let x=0,y=0;const out=[];for(let i=0;i+1<flat.length;i+=2){x+=flat[i];y+=flat[i+1];out.push([x/1e7,y/1e7]);}return out;}
+function zoneRingHit(r,x,y){let inside=false;for(let i=0,j=r.length-1;i<r.length;j=i++){const [a,b]=r[j],[c,d]=r[i];const dx=c-a,dy=d-b,len=dx*dx+dy*dy;if(len>0){const t=Math.max(0,Math.min(1,((x-a)*dx+(y-b)*dy)/len));if(Math.hypot(x-a-t*dx,y-b-t*dy)<1e-7)return 2;}if((b>y)!==(d>y)&&x<(c-a)*(y-b)/(d-b)+a)inside=!inside;}return inside?1:0;}
+function matchSchoolZones(dataset,home){const out=[];for(const z of dataset.zones){const [a,b,c,d]=z[4];if(home.x<a-1e-7||home.x>c+1e-7||home.y<b-1e-7||home.y>d+1e-7)continue;const polys=z[6].map(p=>p.map(decodeZoneRing));let boundary=false;const hit=polys.some(p=>{const outer=zoneRingHit(p[0],home.x,home.y);if(!outer)return false;let inHole=false;for(const hole of p.slice(1)){const h=zoneRingHit(hole,home.x,home.y);if(h===1)inHole=true;if(h===2)boundary=true;}if(outer===2)boundary=true;return !inHole;});if(hit)out.push({id:z[0],name:z[1],group:z[2],office:z[3],ids:z[5],polys,boundary});}return out;}
+function schoolDistance(a,b){const t=Math.PI/180,h=Math.sin((b.y-a.y)*t/2)**2+Math.cos(a.y*t)*Math.cos(b.y*t)*Math.sin((b.x-a.x)*t/2)**2;return Math.round(6371000*2*Math.asin(Math.sqrt(Math.min(1,h))));}
+async function renderAssignedSchools(official,home,d,epoch){
+ const result=document.createElement('div');result.className='assigned-result';official.prepend(result);result.append(aptText('p','공식 통학구역 데이터를 불러오는 중…','muted'));
+ try{const dataset=await loadZoneDataset();if(epoch!==aptEpoch||!official.isConnected)return;const zones=matchSchoolZones(dataset,home);result.replaceChildren();
+ if(!zones.length){result.append(aptText('strong','공식 통학구역 일치 결과 없음'),aptText('p','단지 대표 위치 기준으로 일치하는 경계를 찾지 못했습니다. 공식 학구도에서 확인하세요.','muted'));return;}
+ const normal=zones.filter(z=>z.group===0),joint=zones.filter(z=>z.group===1),ids=[...new Set(zones.flatMap(z=>z.ids))];
+ result.append(aptText('h3','통학구역 자동 조회'),aptText('p','공식 통학구역 '+dataset.zoneDate+' 기준 · 학교 위치 '+dataset.schoolDate+' 기준','muted'));
+ if(zones.some(z=>z.boundary)||normal.length>1||zones.some(z=>!z.ids.length))result.append(aptText('p','경계 또는 복수 구역·연계 누락이 있어 실제 배정 확인이 필요합니다.','school-warning'));
+ if(joint.length)result.append(aptText('p','공동통학구역 해당 · 일방 공동통학 등 세부 배정 조건은 교육지원청 확인이 필요합니다.','school-warning'));
+ for(const z of zones)result.append(aptText('small',z.name+' · '+z.office));
+ const schools=ids.map(id=>({id,record:dataset.schools[id],regular:normal.some(z=>z.ids.includes(id))})).filter(v=>v.record);
+ if(!schools.length){result.append(aptText('p','학교 연계정보가 없습니다. 공식 학구도를 확인하세요.','muted'));return;}
+ const mapEl=document.createElement('div');mapEl.className='apt-map assigned-map';
+ const schoolList=document.createElement('div');schoolList.className='assigned-schools';result.append(schoolList,mapEl,aptText('small','단지·학교 대표 좌표 기준입니다. 실제 동 출입구 및 학교 정문, 입학연도 배정은 달라질 수 있습니다.','muted'));
+ let map=null,maps=null,routeLines=[];
+ const mapReady=(async()=>{try{maps=await loadKakaoSdk();if(epoch!==aptEpoch||!mapEl.isConnected)return;const center=new maps.LatLng(home.y,home.x);map=new maps.Map(mapEl,{center,level:5});const bounds=new maps.LatLngBounds();bounds.extend(center);new maps.Marker({map,position:center,title:d.kaptName});for(const z of zones){for(const polygon of z.polys){if(!polygon.length)continue;const rings=polygon.map(r=>r.map(([x,y])=>new maps.LatLng(y,x)));new maps.Polygon({map,path:rings,strokeWeight:2,strokeColor:z.group?'#be8a3e':'#286653',strokeOpacity:.8,fillColor:z.group?'#e9c382':'#82b99d',fillOpacity:.16});}}for(const item of schools){const xy=item.record[2];if(!xy)continue;const pos=new maps.LatLng(xy[1],xy[0]);bounds.extend(pos);new maps.Marker({map,position:pos,title:item.record[0]});}map.setBounds(bounds);map.addControl(new maps.ZoomControl(),maps.ControlPosition.RIGHT);}catch{mapEl.replaceChildren(aptText('p','지도를 불러올 수 없습니다.','map-message'));}})();
+ for(const item of schools){const [name,address,xy]=item.record;const card=document.createElement('div');card.className='tile assigned-school';card.append(aptText('strong',name),aptText('small',item.regular?'일반 통학구역 연계 학교':'공동통학구역 연계 학교'),aptText('small',address||'학교 주소 미제공'));schoolList.append(card);
+ if(!xy){card.append(aptText('p','학교 좌표 미제공 · 도보 경로 확인 불가','muted'));continue;}
+ const to={x:xy[0],y:xy[1]},straight=schoolDistance(home,to);const metrics=aptText('p','직선거리 '+straight.toLocaleString('ko-KR')+'m · 도보 경로 조회 중…','muted');card.append(metrics);
+ const link=aptText('a','카카오맵 도보 길찾기 ↗');link.href='https://map.kakao.com/link/by/walk/'+encodeURIComponent(d.kaptName)+','+home.y+','+home.x+'/'+encodeURIComponent(name)+','+to.y+','+to.x;link.target='_blank';link.rel='noopener noreferrer';card.append(link);
+ let route=null;const draw=async()=>{await mapReady;if(!map||!route||epoch!==aptEpoch||!card.isConnected)return;for(const l of routeLines)l.setMap(null);routeLines=[];const bounds=new maps.LatLngBounds();bounds.extend(new maps.LatLng(home.y,home.x));bounds.extend(new maps.LatLng(to.y,to.x));for(const line of route.lines||[]){const path=line.map(([x,y])=>new maps.LatLng(y,x));path.forEach(p=>bounds.extend(p));routeLines.push(new maps.Polyline({map,path,strokeWeight:5,strokeColor:'#286653',strokeOpacity:.9}));}map.setBounds(bounds);};
+ const btn=aptText('button','지도에서 통학 경로 보기','secondary');btn.type='button';btn.hidden=true;btn.onclick=draw;card.append(btn);
+ try{route=await aptCall({action:'school_walk',from:home,to});if(epoch!==aptEpoch||!card.isConnected)return;metrics.textContent='직선 '+straight.toLocaleString('ko-KR')+'m · 도보 '+route.distance.toLocaleString('ko-KR')+'m · 약 '+Math.ceil(route.seconds/60)+'분 · 어린이 기준 약 '+Math.ceil(route.distance/60)+'분 (분당 60m 가정)';btn.hidden=!route.lines?.length;if(schools.length===1&&route.lines?.length)draw();}catch{if(epoch===aptEpoch)metrics.textContent='직선 '+straight.toLocaleString('ko-KR')+'m · 도보 경로 API 조회 불가 (외부 길찾기 이용 가능)';}
+ }
+ }catch{if(epoch===aptEpoch&&official.isConnected)result.replaceChildren(aptText('p','통학구역 데이터가 아직 설치되지 않았거나 조회할 수 없습니다. 아래 공식 학구도를 이용하세요.','muted'));}
 }
