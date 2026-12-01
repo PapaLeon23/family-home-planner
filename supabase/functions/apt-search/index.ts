@@ -256,7 +256,7 @@ Deno.serve(async req=>{
  if(input.action==="trades"){
  const code=String(input.code??"");const months=Array.isArray(input.months)?[...new Set(input.months.map(String))]:[];
  const now=new Date(Date.now()+9*3600000);const current=now.getUTCFullYear()*12+now.getUTCMonth();
- if(!/^[A-Za-z0-9]{3,30}$/.test(code)||!months.length||months.length>3||months.some(m=>!/^\d{6}$/.test(m)||Number(m.slice(4))<1||Number(m.slice(4))>12||current-(Number(m.slice(0,4))*12+Number(m.slice(4))-1)<0||current-(Number(m.slice(0,4))*12+Number(m.slice(4))-1)>36))return reply({error:"query"},400);
+ if(!/^[A-Za-z0-9]{3,30}$/.test(code)||!months.length||months.length>3||months.some(m=>!/^\d{6}$/.test(m)||Number(m.slice(4))<1||Number(m.slice(4))>12||current-(Number(m.slice(0,4))*12+Number(m.slice(4))-1)<0||current-(Number(m.slice(0,4))*12+Number(m.slice(4))-1)>59))return reply({error:"query"},400);
  const result=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:code});
  const d=result.records.find((r:any)=>String(r.kaptCode)===code);
  if(!d)return reply({error:"not_found"},404);
