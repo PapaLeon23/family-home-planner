@@ -343,11 +343,16 @@ Deno.serve(async req=>{
  const list=new Map<string,any>();let complete=false;let parcel:any=null,registryError="";
  try{parcel=await recommendationParcel({parcel:{region,dong,lot:lotNo}});}catch{}
  const bjd=String(parcel?.point?.address?.b_code||"");
+ const mapNames:string[]=[];const building=String(parcel?.point?.road_address?.building_name||"").trim();if(building)mapNames.push(building);
+ if(parcel){for(const query of [parcel.address,name,phase(name).base]){try{const data=await kakao("search/keyword.json",{query,size:"15",x:String(parcel.point.x),y:String(parcel.point.y),radius:"500"});for(const v of data.documents||[]){if(/주거시설.*아파트|>\s*아파트\s*$/.test(String(v.category_name))&&String(v.address_name||"").endsWith(" "+dong+" "+lotNo))mapNames.push(String(v.place_name||""));}}catch{}}}
+ const names=[...new Set([name,...mapNames].filter(Boolean))];
+ const nameRelated=(a:unknown,b:unknown)=>{const x=cleanName(a),y=cleanName(b);return x.length>=2&&y.length>=2&&(x===y||sameAlias(x,y,dong)||x.includes(y)||y.includes(x)||phase(x).base===phase(y).base);};
+
  // Prefer the smaller legal-dong registry list, then fall back to the district list.
  const sources=[...(/^\d{10}$/.test(bjd)&&bjd.startsWith(region)?[{op:"getLegaldongAptList4",params:{bjdCode:bjd}}]:[]),{op:"getSigunguAptList4",params:{sigunguCode:region}}];
  for(const source of sources){const local=new Map<string,any>();let finished=false;try{for(let page=1;page<=12;page++){
  const r=await publicCall("AptListService4",source.op,{...source.params,pageNo:String(page),numOfRows:"100"} as Record<string,string>);
- for(const d of r.records)if(d.kaptCode&&(!d.as3||cleanDong(d.as3)===dong)&&(!d.bjdCode||!bjd||String(d.bjdCode)===bjd))local.set(String(d.kaptCode),d);
+ for(const d of r.records)if(d.kaptCode&&(!d.as3||cleanDong(d.as3)===dong||names.some(n=>nameRelated(d.kaptName,n))))local.set(String(d.kaptCode),d);
  if(r.total>0?page*100>=r.total:r.records.length<100){finished=true;break;}}
  if(finished&&local.size){for(const [k,v] of local)list.set(k,v);complete=true;break;}
  }catch(e){registryError=e instanceof Error?e.message:"unknown";console.warn("RECOMMEND_REGISTRY_LIST",source.op,registryError);}}
@@ -356,34 +361,24 @@ Deno.serve(async req=>{
  const check=async(entry:any)=>{const id=String(entry.kaptCode);if(checked.has(id))return;checked.add(id);try{
  const r=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:id}),d=r.records.find((v:any)=>String(v.kaptCode)===id);if(!d){failed++;checks.push({code:id,name:String(entry.kaptName),status:"detail_missing"});return;}
  const officialYear=Number(String(d.kaptUsedate??"").slice(0,4));if(officialYear>=1900&&officialYear!==year){checks.push({code:id,name:String(entry.kaptName),status:"year_mismatch",year:officialYear});return;}
- const identity=await tradeIdentity(d);checks.push({code:id,name:String(d.kaptName),status:addressMatch(identity,region,dong,lotNo,year)?"address_match":"address_mismatch",dong:identity.dong,lots:identity.lots,year:identity.year});
+ const identity=await tradeIdentity({...d,bjdCode:d.bjdCode||entry.bjdCode||bjd});checks.push({code:id,name:String(d.kaptName),status:addressMatch(identity,region,dong,lotNo,year)?"address_match":"address_mismatch",dong:identity.dong,lots:identity.lots,year:identity.year});
  if(addressMatch(identity,region,dong,lotNo,year)&&!phaseConflict(d.kaptName,name))verified.push({code:id,name:String(d.kaptName),address:String(d.doroJuso||d.kaptAddr||""),households:Number(d.kaptdaCnt)||null,usedDate:String(d.kaptUsedate||"")});
  }catch(e){failed++;const raw=e instanceof Error?e.message:"unknown";const error=/^(?:public_(?:code|http)_[a-zA-Z0-9_-]{1,30}|public_network|public_format|missing_identity|missing_key|upstream_http|TimeoutError)$/.test(raw)?raw:"unexpected_error";checks.push({code:id,name:String(entry.kaptName),status:"lookup_failed",error});console.warn("RECOMMEND_IDENTITY_LOOKUP",id,error);}};
- const named=entries.filter(d=>!phaseConflict(d.kaptName,name)&&(cleanName(d.kaptName)===cleanName(name)||sameAlias(d.kaptName,name,dong)));
- const detailReply=(basis:string)=>reply({detail:verified[0],complete:failed===0,reason:null,matchBasis:basis,lookupFailures:failed});
- // Keep the original precise name+address path. Unrelated complexes cannot invalidate it.
- if(named.length<=12){for(let i=0;i<named.length;i+=3)await Promise.all(named.slice(i,i+3).map(check));
- if(verified.length>1)return reply({detail:null,complete:true,reason:"ambiguous"});
- if(verified.length===1&&failed===0)return detailReply("verified_name_address");}
- // Resolve the actual parcel with Kakao. Use only apartment POIs whose full legal address matches.
- const district=entries.find(d=>d.as2)?.as2||"";
- const address=["서울",district,dong,lotNo].filter(Boolean).join(" ");
- let poiNames:string[]=[];
- try{const loc=parcel||await recommendationParcel({parcel:{region,dong,lot:lotNo}});const point=loc.point;
- const building=String(point.road_address?.building_name||"").trim();if(building)poiNames.push(building);
- const queries=[loc.address,name,"아파트"];for(const query of queries){try{const found=await kakao("search/keyword.json",{query,x:String(point.x),y:String(point.y),radius:"300",size:"15",sort:"distance"});
- for(const v of found.documents||[]){const address=String(v.address_name||"");if(/주거시설.*아파트|>\s*아파트\s*$/.test(String(v.category_name))&&address.endsWith(" "+lotNo)&&address.includes(" "+dong+" "))poiNames.push(String(v.place_name||""));}}catch{}}
- poiNames=[...new Set(poiNames.filter(Boolean))];}
- catch(e){console.warn("RECOMMEND_PARCEL_LOOKUP",e instanceof Error?e.message:"unknown");}
- const poi=entries.filter(d=>!phaseConflict(d.kaptName,name)&&poiNames.some(n=>!phaseConflict(n,d.kaptName)&&(cleanName(n)===cleanName(d.kaptName)||sameAlias(n,d.kaptName,dong))));
- if(poi.length&&poi.length<=12){for(let i=0;i<poi.length;i+=3)await Promise.all(poi.slice(i,i+3).map(check));if(verified.length>1)return reply({detail:null,complete:true,reason:"ambiguous"});if(verified.length===1&&failed===0)return detailReply("verified_parcel_poi");}
- // A bounded name containment fallback, never a full dong scan.
- const n=cleanName(name);
- const related=entries.filter(d=>{const x=cleanName(d.kaptName);return !checked.has(String(d.kaptCode))&&!phaseConflict(x,n)&&n.length>=2&&x.length>=2&&(x.includes(n)||n.includes(x));});
- if(related.length<=12){for(let i=0;i<related.length;i+=3)await Promise.all(related.slice(i,i+3).map(check));}
- if(verified.length>1)return reply({detail:null,complete:true,reason:"ambiguous"});
- if(verified.length===1&&failed===0)return detailReply("verified_related_address");
- return reply({detail:null,complete:failed===0,reason:failed?"identity_unavailable":related.length>12||poi.length>12?"address_scope_limit":"identity_mismatch",lookupFailures:failed,diagnostics:checks,expected:{dong,lot:lotNo,year},poiNames});
+ // Search broadly using both transaction names and exact-parcel map names. Validate only after lookup.
+ const related=entries.filter(d=>names.some(n=>nameRelated(d.kaptName,n)));
+ const exactParcel=entries.filter(d=>{const raw=String(d.kaptAddr||"");return raw.includes(" "+dong+" ")&&raw.match(/(?:^|\s)([가-힣0-9]+(?:동|리|가))\s+((?:산\s*)?\d+(?:-\d+)?)(?=\s|$|번지|[,(])/)?.[2]===lotNo;});
+ const candidates=[...new Map([...related,...exactParcel].map(d=>[String(d.kaptCode),d])).values()];
+ // If names do not resolve the identity, check remaining legal-dong entries by address.
+ for(let i=0;i<candidates.length;i+=4)await Promise.all(candidates.slice(i,i+4).map(check));
+ if(!verified.length){const rest=entries.filter(d=>!checked.has(String(d.kaptCode))&&(cleanDong(d.as3)===dong||String(d.bjdCode||"")===bjd));for(let i=0;i<rest.length;i+=4)await Promise.all(rest.slice(i,i+4).map(check));}
+ const exact=verified.filter(d=>cleanName(d.name)===cleanName(name)||sameAlias(d.name,name,dong));
+ const explicit=phase(name);const samePhase=verified.filter(d=>{const q=phase(d.name);return explicit.number!==null&&q.number===explicit.number&&nameRelated(d.name,name);});
+ const best=exact.length===1?exact:samePhase.length===1?samePhase:verified;
+ // Never choose between multiple indistinguishable complexes; never discard a unique verified parcel due to unrelated lookup failures.
+ if(best.length===1)return reply({detail:best[0],complete:failed===0,reason:null,matchBasis:"verified_parcel_year",lookupFailures:failed});
+ if(best.length>1)return reply({detail:null,complete:failed===0,reason:"ambiguous",diagnostics:checks,expected:{dong,lot:lotNo,year},poiNames:mapNames});
+ const poiNames=mapNames;
+ return reply({detail:null,complete:failed===0,reason:failed?"identity_unavailable":"identity_mismatch",lookupFailures:failed,diagnostics:checks,expected:{dong,lot:lotNo,year},poiNames});
  }
  if(input.action==="search"){
  const query=String(input.query??"").trim();if(query.length<2||query.length>100)return reply({error:"query"},400);
