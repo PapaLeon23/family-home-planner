@@ -92,7 +92,7 @@ function attachAnalysis(box,d,epoch){
  const tabs=document.createElement('div');tabs.className='analysis-tabs';
  const content=document.createElement('div');panel.append(tabs,content);box.append(panel);
  const labels=['실거래가','출퇴근','어린이집','초등학교','생활환경','자금 계획'];
- const buttons=labels.map((label,i)=>{const b=aptText('button',label,i===0?'active':'');b.type='button';if(i>3){b.disabled=true;b.title='개발 예정';}tabs.append(b);return b;});
+ const buttons=labels.map((label,i)=>{const b=aptText('button',label,i===0?'active':'');b.type='button';if(i>4){b.disabled=true;b.title='개발 예정';}tabs.append(b);return b;});
  const controls=document.createElement('div');controls.className='trade-controls';
  function selectField(title,options){const label=aptText('label',title);const sel=document.createElement('select');for(const [v,t] of options){const o=aptText('option',t);o.value=v;sel.append(o);}label.append(sel);controls.append(label);return sel;}
  const area=selectField('전용면적',[['','조회 후 선택']]);
@@ -125,9 +125,9 @@ function attachAnalysis(box,d,epoch){
  }
  async function load(){tradePage=1;const run=++running;selectedMonths=monthsFor(6);reload.disabled=true;period.disabled=true;body.replaceChildren();try{for(let i=0;i<selectedMonths.length;i+=3){if(epoch!==aptEpoch||run!==running)return;const batch=selectedMonths.slice(i,i+3).filter(m=>!cache.has(m)||cache.get(m).errors?.length);if(batch.length){status.textContent='실거래가 조회 중 · '+Math.min(i+3,selectedMonths.length)+' / '+selectedMonths.length+'개월';try{const res=await aptCall({action:'trades',code:d.kaptCode,months:batch});if(epoch!==aptEpoch||run!==running)return;for(const m of res.months||[])cache.set(m.month,m);}catch{if(epoch!==aptEpoch||run!==running)return;for(const m of batch)cache.set(m,{month:m,rows:[],errors:['request']});if(i===0){status.textContent='현재 실거래가를 조회할 수 없습니다. 다시 시도해 주세요.';return;}}}renderReview();updateAreas();render();}
  const failed=selectedMonths.filter(m=>!cache.has(m)||cache.get(m).errors?.length).length;status.textContent=failed?'일부 월 조회 실패 ('+failed+'개월). 완료된 월만 표시합니다. 다시 시도할 수 있습니다.':'조회 완료 · '+selectedMonths.length+'개월 · 아래 분석은 확인된 단지 및 선택한 관련 단지 기준';}finally{if(run===running){reload.disabled=false;period.disabled=false;}}}
- const commute=document.createElement('div'),childcare=document.createElement('div'),school=document.createElement('div');school.className='school-panel';panel.append(commute,childcare,school);const panels=[content,commute,childcare,school],started=new Set([0]);panels.slice(1).forEach(v=>v.hidden=true);
- function switchTab(i){panels.forEach((v,j)=>v.hidden=i!==j);buttons.forEach((v,j)=>v.classList.toggle('active',i===j));if(!started.has(i)){started.add(i);if(i===1)renderCommute(commute,d,epoch);if(i===2)renderChildcare(childcare,d,epoch);if(i===3)renderSchools(school,d,epoch);}requestAnimationFrame(()=>panels[i].querySelectorAll('.apt-map').forEach(el=>{if(el._fhpMap){el._fhpMap.relayout();if(el._fhpBounds)el._fhpMap.setBounds(el._fhpBounds);}}));}
- for(let i=0;i<4;i++)buttons[i].onclick=()=>switchTab(i);
+ const commute=document.createElement('div'),childcare=document.createElement('div'),school=document.createElement('div'),neighborhood=document.createElement('div');school.className='school-panel';panel.append(commute,childcare,school,neighborhood);const panels=[content,commute,childcare,school,neighborhood],started=new Set([0]);panels.slice(1).forEach(v=>v.hidden=true);
+ function switchTab(i){panels.forEach((v,j)=>v.hidden=i!==j);buttons.forEach((v,j)=>v.classList.toggle('active',i===j));if(!started.has(i)){started.add(i);if(i===1)renderCommute(commute,d,epoch);if(i===2)renderChildcare(childcare,d,epoch);if(i===3)renderSchools(school,d,epoch);if(i===4)renderNeighborhood(neighborhood,d,epoch);}requestAnimationFrame(()=>panels[i].querySelectorAll('.apt-map').forEach(el=>{if(el._fhpMap){el._fhpMap.relayout();if(el._fhpBounds)el._fhpMap.setBounds(el._fhpBounds);}}));}
+ for(let i=0;i<5;i++)buttons[i].onclick=()=>switchTab(i);
  area.onchange=()=>{tradePage=1;render();};kind.onchange=()=>{tradePage=1;render();};period.onchange=load;reload.onclick=load;load();
 }
 
@@ -263,4 +263,50 @@ async function renderAssignedSchools(official,home,d,epoch){
  }
  return linked.map(v=>({name:v.record[0],xy:v.record[2]}));
  }catch{if(epoch===aptEpoch&&official.isConnected)result.replaceChildren(aptText('p','통학구역 데이터가 아직 설치되지 않았거나 조회할 수 없습니다. 아래 공식 학구도를 이용하세요.','muted'));}
+}
+
+async function renderNeighborhood(panel,d,epoch){
+ panel.replaceChildren(aptText('h3','우리 가족 생활환경'),aptText('p','아파트 대표 위치 기준 가까운 생활시설을 확인합니다.','muted'));
+ const categories=[['medical','의료'],['shopping','생활 편의'],['leisure','육아·여가'],['education','교육'],['transit','교통']];
+ const tabs=document.createElement('div');tabs.className='neighborhood-tabs';
+ const summary=document.createElement('div');summary.className='neighborhood-summary';
+ const status=aptText('p','','muted');status.setAttribute('role','status');
+ const details=document.createElement('div');details.className='neighborhood-details';
+ const mapEl=document.createElement('div');mapEl.className='apt-map';mapEl.hidden=true;
+ const note=aptText('small','출처: 카카오 장소 검색 · 직선거리 기준 · 시설 운영 및 진료시간은 별도 확인 필요','muted');
+ const footer=document.createElement('div');footer.className='commute-footer';
+ const retry=aptText('button','다시 조회','secondary');retry.type='button';footer.append(retry,note);
+ panel.append(tabs,summary,status,details,mapEl,footer);
+ const cache=new Map(),walkCache=new Map(),buttons=new Map();let selected='medical',run=0,map=null,markers=[],lines=[],activeBounds=null;
+ const alive=()=>epoch===aptEpoch&&panel.isConnected;
+ function clearMap(){for(const m of [...markers,...lines])m.setMap(null);markers=[];lines=[];}
+ const num=n=>Number(n).toLocaleString('ko-KR');
+ const distance=n=>n>=1000?(n/1000).toFixed(1)+'km':num(n)+'m';
+ function mapLink(home,p,walk){const a=aptText('a',walk?'카카오맵 도보 길찾기 ↗':'지도 보기 ↗');a.href=walk?'https://map.kakao.com/link/by/walk/'+encodeURIComponent(d.kaptName)+','+home.y+','+home.x+'/'+encodeURIComponent(p.name)+','+p.y+','+p.x:'https://map.kakao.com/link/map/'+encodeURIComponent(p.name)+','+p.y+','+p.x;a.target='_blank';a.rel='noopener noreferrer';return a;}
+ async function showMap(data,version){
+ try{const maps=await loadKakaoSdk();if(!alive()||version!==run)return;mapEl.hidden=false;const center=new maps.LatLng(data.home.y,data.home.x);
+ if(!map){map=new maps.Map(mapEl,{center,level:5});mapEl._fhpMap=map;map.addControl(new maps.ZoomControl(),maps.ControlPosition.RIGHT);}else{map.relayout();clearMap();}
+ const bounds=new maps.LatLngBounds();bounds.extend(center);markers.push(new maps.Marker({map,position:center,title:d.kaptName}));
+ const seen=new Set();for(const section of data.sections)for(const p of section.places){if(seen.has(p.id))continue;seen.add(p.id);const pos=new maps.LatLng(p.y,p.x);bounds.extend(pos);const marker=new maps.Marker({map,position:pos,title:p.name});markers.push(marker);const label=document.createElement('div');label.className='commute-map-label';label.textContent=p.name+' · '+distance(p.distance);const win=new maps.InfoWindow({content:label});maps.event.addListener(marker,'click',()=>win.open(map,marker));}
+ activeBounds=bounds;mapEl._fhpBounds=bounds;if(seen.size)map.setBounds(bounds);else{map.setCenter(center);map.setLevel(5);}
+ }catch{if(alive()&&version===run){mapEl.hidden=false;mapEl.replaceChildren(aptText('p','지도를 불러올 수 없습니다.','map-message'));map=null;}}
+ }
+ async function walk(data,p,button,label,version){const key=p.id;button.disabled=true;label.textContent='도보 경로 조회 중…';try{let route=walkCache.get(key);if(!route){route=await aptCall({action:'school_walk',from:data.home,to:{x:p.x,y:p.y}});if(!Number.isFinite(route.distance)||!Number.isFinite(route.seconds)||route.distance<0||route.seconds<0)throw Error('invalid_route');walkCache.set(key,route);}if(!alive()||version!==run)return;label.textContent='실제 도보 '+distance(route.distance)+' · 약 '+Math.ceil(route.seconds/60)+'분';button.textContent='경로 다시 보기';if(map&&route.lines?.length){const maps=await loadKakaoSdk();if(!alive()||version!==run)return;for(const l of lines)l.setMap(null);lines=[];const bounds=new maps.LatLngBounds();bounds.extend(new maps.LatLng(data.home.y,data.home.x));bounds.extend(new maps.LatLng(p.y,p.x));for(const line of route.lines){const path=line.map(([x,y])=>new maps.LatLng(y,x));if(path.length<2)continue;path.forEach(pt=>bounds.extend(pt));lines.push(new maps.Polyline({map,path,strokeWeight:5,strokeColor:'#286653',strokeOpacity:.9}));}mapEl._fhpBounds=bounds;map.setBounds(bounds);}}catch{if(alive()&&version===run)label.textContent='도보 API 조회 불가 · 카카오맵 길찾기 이용 가능';}finally{if(alive()&&version===run)button.disabled=false;}}
+ function draw(data,version){
+ summary.replaceChildren();details.replaceChildren();
+ const unique=new Set(data.sections.flatMap(g=>g.places.map(p=>p.id)));const failed=data.sections.filter(g=>g.status!=='ok').length;
+ status.textContent='가까운 시설 '+unique.size+'곳 표시'+(failed?' · 일부 시설 검색 실패':'');
+ for(const g of data.sections){const metric=document.createElement('div');metric.className='metric';metric.append(aptText('small',g.label));metric.append(aptText('strong',g.status!=='ok'?'조회 실패':g.places.length?distance(g.places[0].distance):'검색 결과 없음'),aptText('small',g.places[0]?.name||'반경 '+distance(g.radius)));summary.append(metric);
+ const section=document.createElement('section');section.className='neighborhood-section';section.append(aptText('h3',g.label),aptText('small','검색 반경 '+distance(g.radius),'muted'));
+ if(g.status!=='ok')section.append(aptText('p','현재 검색할 수 없습니다. 다시 조회해 주세요.','muted'));else if(!g.places.length)section.append(aptText('p','검색된 시설이 없습니다.','muted'));
+ for(const p of g.places){const card=document.createElement('div');card.className='tile neighborhood-place';const top=document.createElement('div');top.className='neighborhood-place-top';const title=document.createElement('div');title.append(aptText('strong',p.name),aptText('small',p.address||''));top.append(title,aptText('strong',distance(p.distance),'neighborhood-distance'));card.append(top);
+ if(p.phone)card.append(aptText('small','전화 '+p.phone));if(selected==='medical')card.append(aptText('small',g.id==='emergency'?'응급실 운영 여부와 수용 가능 여부 확인 필요':'야간·주말 진료 여부 확인 필요','muted'));if(g.id==='bus')card.append(aptText('small','정류장 검색 결과 · 노선 및 운행정보는 카카오맵 확인','muted'));
+ const actions=document.createElement('div');actions.className='neighborhood-actions';const btn=aptText('button','도보 경로 조회','secondary');btn.type='button';const label=aptText('small','','muted');btn.onclick=()=>walk(data,p,btn,label,version);actions.append(btn,mapLink(data.home,p,true),mapLink(data.home,p,false));card.append(actions,label);section.append(card);}
+ details.append(section);}
+ showMap(data,version);
+ }
+ async function select(group,force=false){selected=group;const version=++run;buttons.forEach((b,k)=>b.classList.toggle('active',k===group));summary.replaceChildren();details.replaceChildren();mapEl.hidden=true;clearMap();status.textContent='생활시설을 조회하고 있습니다…';retry.disabled=true;
+ try{let data=force?null:cache.get(group);if(!data){data=await aptCall({action:'neighborhood',code:d.kaptCode,group});if(!alive()||version!==run)return;cache.set(group,data);}if(!alive()||version!==run)return;draw(data,version);}catch{if(alive()&&version===run)status.textContent='현재 생활환경을 조회할 수 없습니다. 다시 시도해 주세요.';}finally{if(alive()&&version===run)retry.disabled=false;}
+ }
+ for(const [id,name] of categories){const b=aptText('button',name,'secondary');b.type='button';b.onclick=()=>select(id);buttons.set(id,b);tabs.append(b);}retry.onclick=()=>{walkCache.clear();select(selected,true);};select('medical');
 }
