@@ -233,6 +233,25 @@ Deno.serve(async req=>{
  // URI-restricted ODsay key is delivered only to an authenticated family member, for browser-side use.
  return reply({home,parents,transitKey:parents.some((p:any)=>p.work)?(Deno.env.get("ODSAY_API_KEY")||"").trim():""});
  }
+ if(input.action==="recommend_discover"){
+ const region=String(input.region??""),months=Array.isArray(input.months)?[...new Set(input.months.map(String))]:[],area=Number(input.area),max=Number(input.max);
+ const now=new Date(Date.now()+9*3600000),current=now.getUTCFullYear()*12+now.getUTCMonth();
+ if(!/^11\d{3}$/.test(region)||!months.length||months.length>3||months.some(m=>!/^\d{6}$/.test(m)||Number(m.slice(4))<1||Number(m.slice(4))>12||current-(Number(m.slice(0,4))*12+Number(m.slice(4))-1)<0||current-(Number(m.slice(0,4))*12+Number(m.slice(4))-1)>11)||!Number.isInteger(area)||area<10||area>300||!Number.isFinite(max)||max<=0)return reply({error:"query"},400);
+ const found=new Map<string,any>(),errors:string[]=[];
+ await Promise.all(months.map(async month=>{try{for(let page=1;page<=10;page++){const r=await publicCall("RTMSDataSvcAptTradeDev","getRTMSDataSvcAptTradeDev",{LAWD_CD:region,DEAL_YMD:month,pageNo:String(page),numOfRows:"1000"});for(const v of r.records){if((String(v.cdealType??"").trim()&&!["0","N","-"].includes(String(v.cdealType).trim()))||String(v.cdealDay??"").trim().replace(/[-0]/g,""))continue;const a=Number(v.excluUseAr),price=money(v.dealAmount),y=Number(v.dealYear),m=Number(v.dealMonth),day=Number(v.dealDay),name=String(v.aptNm??"").trim(),dong=cleanDong(v.umdNm),lotNo=cleanLot(v.jibun),year=Number(v.buildYear);if(Math.floor(a+0.00001)!==area||!price||y*100+m!==Number(month)||day<1||day>31||!name||!dong||!lotNo)continue;const id=JSON.stringify([region,dong,lotNo,cleanName(name),year]),date=String(y)+"-"+String(m).padStart(2,"0")+"-"+String(day).padStart(2,"0");const old=found.get(id);if(!old||date>old.date||date===old.date&&price>old.amount)found.set(id,{id,region,name,dong,lot:lotNo,year,area:a,amount:price,date});}if(r.total>0?page*1000>=r.total:r.records.length<1000)break;if(page===10)throw Error("truncated");}}catch{errors.push(month);}}));
+ const candidates=[...found.values()].sort((a,b)=>b.date.localeCompare(a.date));
+ return reply({candidates:candidates.slice(0,1000),errors,truncated:candidates.length>1000});
+ }
+ if(input.action==="recommend_match"){
+ const region=String(input.region??""),name=String(input.name??"").trim(),dong=cleanDong(input.dong),lotNo=cleanLot(input.lot),year=Number(input.year);
+ if(!/^11\d{3}$/.test(region)||!name||name.length>100||!dong||dong.length>50||!lotNo||!Number.isInteger(year))return reply({error:"query"},400);
+ const list:any[]=[];let complete=false;
+ for(let page=1;page<=12;page++){const r=await publicCall("AptListService4","getSigunguAptList4",{sigunguCode:region,pageNo:String(page),numOfRows:"100"});for(const d of r.records){if(d.kaptCode&&cleanName(d.kaptName)===cleanName(name))list.push(d);}if(r.total>0?page*100>=r.total:r.records.length<100){complete=true;break;}}
+ if(!complete||list.length>5)return reply({detail:null,complete});
+ const verified:any[]=[];
+ for(const entry of list){try{const r=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:String(entry.kaptCode)}),d=r.records.find((v:any)=>String(v.kaptCode)===String(entry.kaptCode));if(!d)continue;const identity=await tradeIdentity(d);if(identity.region===region&&identity.dong===dong&&identity.lots.includes(lotNo)&&identity.year===year)verified.push({code:String(d.kaptCode),name:String(d.kaptName),address:String(d.doroJuso||d.kaptAddr||""),households:Number(d.kaptdaCnt)||null,usedDate:String(d.kaptUsedate||"")});}catch{}}
+ return reply({detail:verified.length===1?verified[0]:null,complete});
+ }
  if(input.action==="search"){
  const query=String(input.query??"").trim();if(query.length<2||query.length>100)return reply({error:"query"},400);
  const data=await kakao("search/keyword.json",{query,size:"15"});
