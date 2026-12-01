@@ -307,10 +307,10 @@ Deno.serve(async req=>{
  if(!/^11\d{3}$/.test(region)||!name||name.length>100||!dong||dong.length>50||!lotNo||!Number.isInteger(year))return reply({error:"query"},400);
  const list:any[]=[];let complete=false;
  for(let page=1;page<=12;page++){const r=await publicCall("AptListService4","getSigunguAptList4",{sigunguCode:region,pageNo:String(page),numOfRows:"100"});for(const d of r.records){if(d.kaptCode&&cleanName(d.kaptName)===cleanName(name))list.push(d);}if(r.total>0?page*100>=r.total:r.records.length<100){complete=true;break;}}
- if(!complete||list.length>5)return reply({detail:null,complete});
- const verified:any[]=[];
- for(const entry of list){try{const r=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:String(entry.kaptCode)}),d=r.records.find((v:any)=>String(v.kaptCode)===String(entry.kaptCode));if(!d)continue;const identity=await tradeIdentity(d);if(identity.region===region&&identity.dong===dong&&identity.lots.includes(lotNo)&&identity.year===year)verified.push({code:String(d.kaptCode),name:String(d.kaptName),address:String(d.doroJuso||d.kaptAddr||""),households:Number(d.kaptdaCnt)||null,usedDate:String(d.kaptUsedate||"")});}catch{}}
- return reply({detail:verified.length===1?verified[0]:null,complete});
+ if(!complete||list.length>5||!list.length)return reply({detail:null,complete,reason:!complete?"incomplete":!list.length?"name_not_found":"too_many"});
+ const verified:any[]=[];let failed=0;
+ for(const entry of list){try{const r=await publicCall("AptBasisInfoServiceV5","getAphusBassInfoV5",{kaptCode:String(entry.kaptCode)}),d=r.records.find((v:any)=>String(v.kaptCode)===String(entry.kaptCode));if(!d){failed++;continue;}const identity=await tradeIdentity(d);if(identity.region===region&&identity.dong===dong&&identity.lots.includes(lotNo)&&identity.year===year)verified.push({code:String(d.kaptCode),name:String(d.kaptName),address:String(d.doroJuso||d.kaptAddr||""),households:Number(d.kaptdaCnt)||null,usedDate:String(d.kaptUsedate||"")});}catch{failed++;}}
+ return reply({detail:verified.length===1&&failed===0?verified[0]:null,complete,reason:failed?"identity_unavailable":verified.length>1?"ambiguous":verified.length===0?"identity_mismatch":null});
  }
  if(input.action==="search"){
  const query=String(input.query??"").trim();if(query.length<2||query.length>100)return reply({error:"query"},400);
